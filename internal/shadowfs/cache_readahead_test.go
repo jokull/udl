@@ -83,6 +83,8 @@ func newReadaheadCache(t *testing.T, blockSize, window int64) *BlockCache {
 	c.blockSize = blockSize
 	c.raMax = window
 	c.fetcher.Retry.Sleep = func(time.Duration) {}
+	// Runs before TempDir's cleanup, which fails if a prefetch is still writing.
+	t.Cleanup(c.raWG.Wait)
 	return c
 }
 

@@ -63,6 +63,8 @@ type BlockCache struct {
 	raMax int64
 	// raSlots bounds concurrent read-ahead fetches across all streams.
 	raSlots chan struct{}
+	// raWG tracks read-ahead goroutines, so a test can let their writes finish.
+	raWG sync.WaitGroup
 
 	hits, misses, bytesServed atomic.Int64
 	revalidations             atomic.Int64
@@ -706,7 +708,11 @@ func (c *BlockCache) noteSlowRead(url string, idx int64, waited time.Duration, e
 func (c *BlockCache) readahead(url string, first, last int64) {
 	from, to := c.planReadahead(url, first, last)
 	for idx := from; idx <= to; idx++ {
-		go c.prefetch(url, idx)
+		c.raWG.Add(1)
+		go func() {
+			defer c.raWG.Done()
+			c.prefetch(url, idx)
+		}()
 	}
 }
 
