@@ -4,9 +4,12 @@ Private, administrator-grade MCP tools for UDL, Plex, downloads and shadow libra
 
 ## Endpoint
 
-- Streamable HTTP: `https://media-mcp.solberg.club/mcp`
-- Health: `https://media-mcp.solberg.club/healthz`
+- Streamable HTTP: `https://<your-host>/mcp`
+- Health: `https://<your-host>/healthz`
 - Authentication: `Authorization: Bearer <token>`
+
+Set the public address with `UDL_MCP_PUBLIC_URL` in the LaunchAgent. It also sets which host and
+origin the server accepts, and defaults to localhost. Keep the real address out of this repository.
 
 The bearer token is stored in macOS Keychain under service `udl-mcp-token`, account `jokull`.
 It is never stored in this repository or in the LaunchAgent.

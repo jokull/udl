@@ -8,7 +8,8 @@ import { createUdlServer } from "./tools.js";
 
 const HOST = process.env.UDL_MCP_HOST ?? "127.0.0.1";
 const PORT = Number(process.env.UDL_MCP_PORT ?? "9877");
-const PUBLIC_URL = process.env.UDL_MCP_PUBLIC_URL ?? "https://media-mcp.solberg.club/mcp";
+const PUBLIC_URL = process.env.UDL_MCP_PUBLIC_URL ?? `http://localhost:${PORT}/mcp`;
+const PUBLIC_HOST = new URL(PUBLIC_URL).hostname;
 const KEYCHAIN_SERVICE = process.env.UDL_MCP_KEYCHAIN_SERVICE ?? "udl-mcp-token";
 const KEYCHAIN_ACCOUNT = process.env.UDL_MCP_KEYCHAIN_ACCOUNT ?? "jokull";
 const RATE_LIMIT_PER_MINUTE = 120;
@@ -63,8 +64,8 @@ function rateLimited(request: IncomingMessage): boolean {
   return current.count > RATE_LIMIT_PER_MINUTE;
 }
 
-const validateHost = hostHeaderValidation(["media-mcp.solberg.club", "localhost", "127.0.0.1"]);
-const validateOrigin = originValidation(["media-mcp.solberg.club", "muse.ai", "agent.meta.ai", "meta.ai", "localhost", "127.0.0.1"]);
+const validateHost = hostHeaderValidation([PUBLIC_HOST, "localhost", "127.0.0.1"]);
+const validateOrigin = originValidation([PUBLIC_HOST, "muse.ai", "agent.meta.ai", "meta.ai", "localhost", "127.0.0.1"]);
 
 const mcpHandler = createMcpHandler(() => createUdlServer(), {
   legacy: "stateless",
