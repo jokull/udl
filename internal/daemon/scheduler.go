@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -435,7 +436,10 @@ func (s *Scheduler) addRequestedMedia(r seerr.Request) bool {
 			return false
 		}
 		var reply AddMovieReply
-		if err := s.svc.AddMovie(&AddMovieArgs{TMDBID: tmdbID}, &reply); err != nil {
+		if err := s.svc.AddMovie(&AddMovieArgs{TMDBID: tmdbID}, &reply); errors.Is(err, errMovieExcluded) {
+			s.svc.log.Info("seerr: request is for an excluded movie, not adding", "tmdb_id", tmdbID)
+			return false
+		} else if err != nil {
 			s.svc.log.Error("seerr: failed to add movie", "tmdb_id", tmdbID, "error", err)
 			return false
 		}

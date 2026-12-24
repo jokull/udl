@@ -46,6 +46,15 @@ func Rebuild(ctx context.Context, client *plex.Client, def *Def, force bool) (*M
 	if err != nil {
 		return nil, RebuildReport{}, err
 	}
+	// A build takes minutes. Apply the rules as they are now, or a title
+	// excluded meanwhile would return until the next rebuild.
+	defs, err := Load()
+	if err != nil {
+		return nil, RebuildReport{}, err
+	}
+	if cur := Get(defs, def.Name); cur != nil {
+		next.ApplyExcludes(cur.Exclude)
+	}
 	prev, _ := LoadManifest(def.Name) // a missing or broken previous manifest carries nothing
 	rep := Merge(prev, next)
 	if !force && Shrank(rep) {
@@ -90,6 +99,9 @@ func Merge(prev, next *Manifest) RebuildReport {
 		}
 		for _, it := range prev.Items {
 			if haveKey[it.Key] || havePath[it.VirtualPath] {
+				continue
+			}
+			if itemExcluded(next.exclude, &it) {
 				continue
 			}
 			if failedSource[it.Source] || next.failedKeys[it.Key] {

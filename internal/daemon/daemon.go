@@ -694,6 +694,9 @@ func (s *Service) AddMovie(args *AddMovieArgs, reply *AddMovieReply) error {
 	if err != nil {
 		return fmt.Errorf("AddMovie: %w", err)
 	}
+	if err := movieExcluded(movie.Title, movie.Year, movie.TMDBID); err != nil {
+		return fmt.Errorf("AddMovie: %w", err)
+	}
 
 	id, err := s.db.AddMovie(movie.TMDBID, movie.IMDBID, movie.Title, movie.Year, movie.OriginalLanguage, movie.PosterPath)
 	if err != nil {
@@ -799,6 +802,9 @@ func (s *Service) OwnMovie(args *OwnMovieArgs, reply *OwnMovieReply) error {
 	reply.Year = movie.Year
 	reply.TmdbID = movie.TmdbID
 	reply.Status = movie.Status
+	if err := movieExcluded(movie.Title, movie.Year, movie.TmdbID); err != nil {
+		return fmt.Errorf("OwnMovie: %w", err)
+	}
 
 	switch movie.Status {
 	case "shadow":
@@ -883,6 +889,9 @@ func (s *Service) GrabMovieRelease(args *GrabMovieReleaseArgs, reply *GrabMovieR
 
 	movie, err := s.resolveMovie(args.TmdbID, args.Title)
 	if err != nil {
+		return fmt.Errorf("GrabMovieRelease: %w", err)
+	}
+	if err := movieExcluded(movie.Title, movie.Year, movie.TmdbID); err != nil {
 		return fmt.Errorf("GrabMovieRelease: %w", err)
 	}
 
@@ -3002,6 +3011,15 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 
 		// Grab release callback.
 		grabReleaseFn := func(category string, mediaID int64, nzbURL, nzbName, qualityStr string, size int64) (string, error) {
+			if category == "movie" {
+				movie, err := db.GetMovie(mediaID)
+				if err != nil {
+					return "", fmt.Errorf("get movie: %w", err)
+				}
+				if err := movieExcluded(movie.Title, movie.Year, movie.TmdbID); err != nil {
+					return "", err
+				}
+			}
 			enqueued, err := db.EnqueueDownload(category, mediaID, nzbURL, nzbName, size, "usenet")
 			if err != nil {
 				return "", fmt.Errorf("enqueue: %w", err)

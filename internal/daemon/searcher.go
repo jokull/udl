@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/mail"
 	"regexp"
@@ -544,6 +545,12 @@ func (s *Service) grabFromPlex(ctx GrabContext) (bool, error) {
 
 // SearchAndGrabMovie searches indexers for a movie and grabs the best result.
 func (s *Service) SearchAndGrabMovie(movie *database.Movie) (bool, error) {
+	if err := movieExcluded(movie.Title, movie.Year, movie.TmdbID); errors.Is(err, errMovieExcluded) {
+		s.log.Info("movie is excluded, skipping search", "title", movie.Title)
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
 	imdbID := ""
 	if movie.ImdbID.Valid {
 		imdbID = movie.ImdbID.String

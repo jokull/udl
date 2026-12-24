@@ -777,7 +777,7 @@ func init() {
 	shadowMountCmd.Flags().Bool("no-tuning", false, "skip disabling Plex preview thumbnails")
 	shadowMountCmd.Flags().Bool("daemon", false, "run as a root daemon: serve only, no mount (for launchd + automount)")
 	shadowEnableCmd.Flags().String("port", "", "fixed NFS port for the serve daemon (default: first free from 2055)")
-	shadowCmd.AddCommand(shadowCreateCmd, shadowAddCmd, shadowListCmd, shadowSourcesCmd, shadowManifestCmd, shadowMountCmd, shadowUnmountCmd, shadowEnableCmd, shadowDisableCmd, shadowCoveredCmd)
+	shadowCmd.AddCommand(shadowCreateCmd, shadowAddCmd, shadowListCmd, shadowSourcesCmd, shadowManifestCmd, shadowMountCmd, shadowUnmountCmd, shadowEnableCmd, shadowDisableCmd, shadowCoveredCmd, shadowExcludeCmd, shadowIncludeCmd)
 	blocklistCmd.AddCommand(blocklistClearCmd, blocklistRemoveCmd)
 	blocklistCmd.Flags().Bool("all", false, "Include blocks whose cooldown has lapsed")
 	blocklistRemoveCmd.Flags().String("media", "", "Remove entries for a media item, e.g. movie:1419406")

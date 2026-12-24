@@ -302,6 +302,10 @@ udl plex probe --server kari --mb 8   # one friend, larger sample
 # Shadows — virtual NFS libraries of friends' Plex media
 udl shadow list              # list shadows (dubbed, dubbed-tv, movies)
 udl shadow covered <tmdb-id> # which shadows already provide a movie
+udl shadow exclude movies    # list titles kept out of a shadow
+udl shadow exclude movies <tmdb-id>        # never carry this title, from any friend
+udl shadow exclude movies --title "text"   # ...or any title containing this text
+udl shadow include movies <tmdb-id>        # lift an exclusion (also takes --title)
 ```
 
 ## Web UI

@@ -35,6 +35,8 @@ type Def struct {
 	// paths for launchd agents; a sibling path can be substituted.
 	Upper   string   `toml:"upper,omitempty"`
 	Sources []Source `toml:"sources"`
+	// Exclude lists titles this shadow never carries, whoever has them.
+	Exclude []Exclude `toml:"exclude,omitempty"`
 }
 
 // Source is one added friend library section.
@@ -203,6 +205,9 @@ type Manifest struct {
 	// failedKeys are item keys whose detail lookup failed during this build:
 	// the friend still lists them, we just could not judge them this time.
 	failedKeys map[string]bool
+
+	// exclude holds the rules applied to this build, so Merge honours them.
+	exclude []Exclude
 }
 
 // candidate is a raw item from one source section before judging.
@@ -479,6 +484,8 @@ func Build(ctx context.Context, client *plex.Client, def *Def) (*Manifest, error
 		m.Sources[idx].OK = true
 		m.Sources[idx].Items = len(items)
 	}
+	cands = dropExcluded(cands, def.Exclude)
+	m.exclude = def.Exclude
 	m.Stats.Candidates = len(cands)
 
 	// Enrich candidates concurrently.
