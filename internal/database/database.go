@@ -964,6 +964,20 @@ func (db *DB) IsCompletedInHistory(mediaType string, mediaID int64, releaseTitle
 	return count > 0, nil
 }
 
+// GrabbedQuality returns the quality recorded by the latest grab of a media
+// item from source, or "" if there is none.
+func (db *DB) GrabbedQuality(mediaType string, mediaID int64, source string) (string, error) {
+	var q string
+	err := db.QueryRow(`
+		SELECT COALESCE(quality, '') FROM history
+		WHERE media_type = ? AND media_id = ? AND event = 'grabbed' AND source = ?
+		ORDER BY id DESC LIMIT 1`, mediaType, mediaID, source).Scan(&q)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return q, err
+}
+
 // HistoryEventCount returns how many history rows exist for the media item
 // matching any of the given events. Used to detect re-grab signals: a
 // 'deleted'/'cleaned' event followed by re-acquisition means the user wanted

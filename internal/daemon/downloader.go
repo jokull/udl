@@ -959,10 +959,7 @@ func (d *Downloader) processPlexDownload(ctx context.Context, item database.Queu
 	}
 	_ = os.Remove(partPath + ".meta.json")
 
-	q := parser.Parse(item.Title).Quality
-	if q == 0 {
-		q = quality.WEBDL1080p // conservative default for Plex
-	}
+	q := d.plexQuality(item)
 
 	dstPath, err := d.importToLibrary(ctx, item, finalPath, nil, q)
 	if err != nil {
@@ -971,6 +968,23 @@ func (d *Downloader) processPlexDownload(ctx context.Context, item database.Queu
 
 	d.clearPlexRetry(item)
 	return d.completeDownload(item, q, dstPath, downloadDir)
+}
+
+// plexQuality is the quality the friend's server reported when the item was
+// grabbed. The queue item carries no release name to parse, only a display
+// title, so the grab history is where that quality survives a restart.
+func (d *Downloader) plexQuality(item database.QueueItem) quality.Quality {
+	name, err := d.svc.db.GrabbedQuality(item.Category, item.MediaID, item.NzbName.String)
+	if err != nil {
+		d.svc.log.Warn("grabbed quality lookup failed", "title", item.Title, "error", err)
+	}
+	if q := quality.Parse(name); q != quality.Unknown {
+		return q
+	}
+	if q := parser.Parse(item.Title).Quality; q != quality.Unknown {
+		return q
+	}
+	return quality.WEBDL1080p // conservative default for Plex
 }
 
 // plexResource resolves the authoritative identity of a Plex download URL.

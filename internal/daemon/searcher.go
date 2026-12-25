@@ -266,162 +266,111 @@ func (s *Service) GrabBest(releases []ScoredRelease, ctx GrabContext) (bool, err
 		}
 	}
 
-	// LLM path: ask codex/claude to pick the best release.
-	if s.llmCLI != "" && len(releases) > 0 {
-		idx, err := s.LLMPickRelease(releases, ctx)
-		if err != nil {
+	// Every hard rule is applied before anything picks, so the LLM can only
+	// choose among releases the scorer would also have accepted.
+	var acceptable []ScoredRelease
+	for _, sr := range releases {
+		if reason := s.rejectReason(sr, ctx); reason != "" {
+			s.log.Debug("release rejected", "title", sr.Release.Title, "quality", sr.Quality, "reason", reason)
+			continue
+		}
+		acceptable = append(acceptable, sr)
+	}
+	rejected := len(releases) - len(acceptable)
+	if len(acceptable) == 0 {
+		s.log.Info("release evaluation", "total", len(releases), "rejected", rejected, "grabbed", false)
+		return false, nil
+	}
+
+	pick, via := acceptable[0], "score"
+	if s.llmCLI != "" {
+		idx, err := s.LLMPickRelease(acceptable, ctx)
+		switch {
+		case err != nil:
 			s.log.Warn("LLM pick failed, falling back to scoring", "error", err)
-		} else if idx == -1 {
+		case idx == -1:
 			s.log.Info("LLM said SKIP", "title", ctx.Title)
 			return false, nil
-		} else {
-			sr := releases[idx]
-			s.log.Info("LLM picked release", "index", idx+1, "title", sr.Release.Title, "quality", sr.Quality)
-
-			// Still enforce hard constraints after LLM pick.
-			if blocked, _ := s.db.IsBlocklisted(ctx.Category, ctx.MediaID, sr.Release.Title); blocked {
-				s.log.Warn("LLM pick is blocklisted, falling back to scoring", "title", sr.Release.Title)
-			} else if imported, _ := s.db.IsCompletedInHistory(ctx.Category, ctx.MediaID, sr.Release.Title); imported {
-				s.log.Warn("LLM pick already imported, falling back to scoring", "title", sr.Release.Title)
-			} else if prevGrabbed, _ := s.db.HasGrabbedHistory(ctx.Category, ctx.MediaID, sr.Release.Title); prevGrabbed {
-				s.log.Warn("LLM pick already grabbed without completing, falling back to scoring", "title", sr.Release.Title)
-			} else {
-				// Enqueue the LLM-picked release.
-				enqueued, err := s.db.EnqueueDownload(ctx.Category, ctx.MediaID, sr.Release.Link, sr.Release.Title, sr.Release.Size, "usenet")
-				if err != nil {
-					return false, fmt.Errorf("enqueue download: %w", err)
-				}
-				if !enqueued {
-					s.log.Debug("already active", "title", sr.Release.Title, "category", ctx.Category)
-					return false, nil
-				}
-				if err := s.db.AddHistory(ctx.Category, ctx.MediaID, sr.Parsed.Title, "grabbed", sr.Release.Title, sr.Quality.String()); err != nil {
-					s.log.Error("failed to record grab history", "error", err)
-				}
-				s.log.Info("grabbed release (LLM)",
-					"title", sr.Release.Title,
-					"quality", sr.Quality,
-					"score", sr.Score,
-					"category", ctx.Category,
-					"media_id", ctx.MediaID,
-				)
-				if s.dl != nil {
-					s.dl.Enqueue(database.QueueItem{
-						MediaID:   ctx.MediaID,
-						Category:  ctx.Category,
-						Title:     sr.Parsed.Title,
-						Status:    "queued",
-						NzbURL:    database.NullStr(sr.Release.Link),
-						NzbName:   database.NullStr(sr.Release.Title),
-						SizeBytes: database.NullInt(sr.Release.Size),
-						Source:    database.NullStr("usenet"),
-					})
-				}
-				return true, nil
-			}
+		default:
+			pick, via = acceptable[idx], "llm"
 		}
 	}
 
-	rejCount := 0
-	grabbed := false
-
-	for _, sr := range releases {
-		// Skip releases rejected by scoreRelease (raw disc, must-not-contain).
-		if sr.Rejected {
-			s.log.Debug("rejected by scoring", "title", sr.Release.Title, "reason", sr.RejectionReason)
-			rejCount++
-			continue
-		}
-
-		if !s.cfg.Prefs.ShouldGrab(sr.Quality, ctx.Existing) {
-			s.log.Debug("rejected by quality prefs", "title", sr.Release.Title, "quality", sr.Quality)
-			rejCount++
-			continue
-		}
-
-		// Size validation.
-		if ok, reason := sizeAcceptable(ctx.Category, sr.Quality, sr.Release.Size); !ok {
-			s.log.Debug("rejected by size", "title", sr.Release.Title, "reason", reason)
-			rejCount++
-			continue
-		}
-
-		// Usenet retention check.
-		if s.cfg.Usenet.RetentionDays > 0 {
-			age := releaseAge(sr.Release.PubDate)
-			if age >= 0 && age > s.cfg.Usenet.RetentionDays {
-				reason := fmt.Sprintf("article age %dd exceeds retention %dd", age, s.cfg.Usenet.RetentionDays)
-				s.log.Debug("rejected by retention", "title", sr.Release.Title, "reason", reason)
-				rejCount++
-				continue
-			}
-		}
-
-		// Skip blocklisted releases.
-		if blocked, _ := s.db.IsBlocklisted(ctx.Category, ctx.MediaID, sr.Release.Title); blocked {
-			s.log.Debug("rejected by blocklist", "title", sr.Release.Title)
-			rejCount++
-			continue
-		}
-
-		// Already-imported history check.
-		if imported, _ := s.db.IsCompletedInHistory(ctx.Category, ctx.MediaID, sr.Release.Title); imported {
-			s.log.Debug("rejected as already imported", "title", sr.Release.Title)
-			rejCount++
-			continue
-		}
-
-		// Dedup: skip releases that were grabbed before without completing
-		// (issue #3). Re-grabbing the same release is pure waste.
-		if prevGrabbed, _ := s.db.HasGrabbedHistory(ctx.Category, ctx.MediaID, sr.Release.Title); prevGrabbed {
-			s.log.Debug("rejected as already grabbed without completing", "title", sr.Release.Title)
-			rejCount++
-			continue
-		}
-
-		// Atomically enqueue the download — only succeeds if status is wanted/failed.
-		enqueued, err := s.db.EnqueueDownload(ctx.Category, ctx.MediaID, sr.Release.Link, sr.Release.Title, sr.Release.Size, "usenet")
-		if err != nil {
-			return false, fmt.Errorf("enqueue download: %w", err)
-		}
-		if !enqueued {
-			s.log.Debug("already active", "title", sr.Release.Title, "category", ctx.Category)
-			return false, nil
-		}
-
-		// Record grab in history.
-		if err := s.db.AddHistory(ctx.Category, ctx.MediaID, sr.Parsed.Title, "grabbed", sr.Release.Title, sr.Quality.String()); err != nil {
-			s.log.Error("failed to record grab history", "error", err)
-		}
-
-		s.log.Info("grabbed release",
-			"title", sr.Release.Title,
-			"quality", sr.Quality,
-			"score", sr.Score,
-			"category", ctx.Category,
-			"media_id", ctx.MediaID,
-		)
-
-		// Instant dispatch via channel if downloader is available.
-		if s.dl != nil {
-			s.dl.Enqueue(database.QueueItem{
-				MediaID:   ctx.MediaID,
-				Category:  ctx.Category,
-				Title:     sr.Parsed.Title,
-				Status:    "queued",
-				NzbURL:    database.NullStr(sr.Release.Link),
-				NzbName:   database.NullStr(sr.Release.Title),
-				SizeBytes: database.NullInt(sr.Release.Size),
-				Source:    database.NullStr("usenet"),
-			})
-		}
-
-		grabbed = true
-		break
+	grabbed, err := s.grabUsenet(pick, ctx, via)
+	if err != nil {
+		return false, err
 	}
-
-	s.log.Info("release evaluation", "total", len(releases), "rejected", rejCount, "grabbed", grabbed)
+	s.log.Info("release evaluation", "total", len(releases), "rejected", rejected, "grabbed", grabbed)
 	return grabbed, nil
+}
+
+// rejectReason says why a release may not be grabbed for an item, or "" if it
+// may. It is the only place the hard rules live: quality range, size,
+// retention, and what has already been tried.
+func (s *Service) rejectReason(sr ScoredRelease, ctx GrabContext) string {
+	if sr.Rejected {
+		return sr.RejectionReason
+	}
+	if !s.cfg.Prefs.ShouldGrab(sr.Quality, ctx.Existing) {
+		return "outside quality profile"
+	}
+	if ok, reason := sizeAcceptable(ctx.Category, sr.Quality, sr.Release.Size); !ok {
+		return reason
+	}
+	if limit := s.cfg.Usenet.RetentionDays; limit > 0 {
+		if age := releaseAge(sr.Release.PubDate); age > limit {
+			return fmt.Sprintf("article age %dd exceeds retention %dd", age, limit)
+		}
+	}
+	if blocked, _ := s.db.IsBlocklisted(ctx.Category, ctx.MediaID, sr.Release.Title); blocked {
+		return "blocklisted"
+	}
+	if imported, _ := s.db.IsCompletedInHistory(ctx.Category, ctx.MediaID, sr.Release.Title); imported {
+		return "already imported"
+	}
+	// Re-grabbing a release that never completed is pure waste (issue #3).
+	if grabbed, _ := s.db.HasGrabbedHistory(ctx.Category, ctx.MediaID, sr.Release.Title); grabbed {
+		return "already grabbed without completing"
+	}
+	return ""
+}
+
+// grabUsenet enqueues a release and hands it to the downloader. Returns false
+// if the item is already being downloaded.
+func (s *Service) grabUsenet(sr ScoredRelease, ctx GrabContext, via string) (bool, error) {
+	// Atomic: only succeeds if the item is wanted or failed.
+	enqueued, err := s.db.EnqueueDownload(ctx.Category, ctx.MediaID, sr.Release.Link, sr.Release.Title, sr.Release.Size, "usenet")
+	if err != nil {
+		return false, fmt.Errorf("enqueue download: %w", err)
+	}
+	if !enqueued {
+		s.log.Debug("already active", "title", sr.Release.Title, "category", ctx.Category)
+		return false, nil
+	}
+	if err := s.db.AddHistory(ctx.Category, ctx.MediaID, sr.Parsed.Title, "grabbed", sr.Release.Title, sr.Quality.String()); err != nil {
+		s.log.Error("failed to record grab history", "error", err)
+	}
+	s.log.Info("grabbed release",
+		"title", sr.Release.Title,
+		"quality", sr.Quality,
+		"score", sr.Score,
+		"picked_by", via,
+		"category", ctx.Category,
+		"media_id", ctx.MediaID,
+	)
+	if s.dl != nil {
+		s.dl.Enqueue(database.QueueItem{
+			MediaID:   ctx.MediaID,
+			Category:  ctx.Category,
+			Title:     sr.Parsed.Title,
+			Status:    "queued",
+			NzbURL:    database.NullStr(sr.Release.Link),
+			NzbName:   database.NullStr(sr.Release.Title),
+			SizeBytes: database.NullInt(sr.Release.Size),
+			Source:    database.NullStr("usenet"),
+		})
+	}
+	return true, nil
 }
 
 // grabFromPlex checks Plex friends for the media and enqueues an HTTP download
@@ -446,6 +395,7 @@ func (s *Service) grabFromPlex(ctx GrabContext) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	candidates = withinQuality(candidates, s.cfg.Prefs)
 	if len(candidates) == 0 {
 		return false, nil
 	}
@@ -541,6 +491,19 @@ func (s *Service) grabFromPlex(ctx GrabContext) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// withinQuality keeps the copies inside the profile's range. FindMovie and
+// FindEpisode only apply the floor, and ranking puts the highest quality first,
+// so without the ceiling a 1080p profile would prefer a friend's 4K copy.
+func withinQuality(matches []plex.MediaMatch, prefs quality.Prefs) []plex.MediaMatch {
+	var out []plex.MediaMatch
+	for _, m := range matches {
+		if prefs.ShouldGrab(m.Quality, quality.Unknown) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // SearchAndGrabMovie searches indexers for a movie and grabs the best result.
@@ -934,16 +897,18 @@ func titleMatches(parsedTitle, expectedTitle string) bool {
 	return a == b
 }
 
-// existingQualityFromDB looks up the current quality of a media item.
+// existingQualityFromDB looks up the quality of the file we hold for a media
+// item. An item with no file has none, even if its quality column is set: a
+// movie moved from a shadow to wanted keeps the label of the friend's copy.
 func existingQualityFromDB(db *database.DB, category string, mediaID int64) quality.Quality {
 	var qualStr string
 	var err error
 
 	switch category {
 	case "movie":
-		err = db.QueryRow(`SELECT COALESCE(quality, '') FROM movies WHERE id = ?`, mediaID).Scan(&qualStr)
+		err = db.QueryRow(`SELECT COALESCE(quality, '') FROM movies WHERE id = ? AND COALESCE(file_path, '') != ''`, mediaID).Scan(&qualStr)
 	case "episode":
-		err = db.QueryRow(`SELECT COALESCE(quality, '') FROM episodes WHERE id = ?`, mediaID).Scan(&qualStr)
+		err = db.QueryRow(`SELECT COALESCE(quality, '') FROM episodes WHERE id = ? AND COALESCE(file_path, '') != ''`, mediaID).Scan(&qualStr)
 	}
 
 	if err != nil || qualStr == "" {

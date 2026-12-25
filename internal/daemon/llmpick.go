@@ -46,11 +46,12 @@ func (s *Service) LLMPickRelease(releases []ScoredRelease, ctx GrabContext) (int
 		return -1, fmt.Errorf("no LLM CLI available")
 	}
 
-	// Filter out rejected releases — no point sending them to the LLM.
+	// Only offer releases that may be grabbed. GrabBest has already filtered;
+	// the web UI's "ask the LLM" has not.
 	var eligible []ScoredRelease
 	var originalIdx []int // maps eligible index → original releases index
 	for i, r := range releases {
-		if !r.Rejected {
+		if s.rejectReason(r, ctx) == "" {
 			eligible = append(eligible, r)
 			originalIdx = append(originalIdx, i)
 		}
