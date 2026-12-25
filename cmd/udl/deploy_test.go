@@ -44,10 +44,10 @@ func TestDeployDoesNotTreatFailedOpenFileCheckAsIdle(t *testing.T) {
 	for _, tc := range []struct {
 		name, code, output, want string
 	}{
-		{"idle", "1", "", "nothing has it open"},
+		{"idle", "1", "", "(idle)"},
 		{"busy", "0", "COMMAND PID\nPlex 123", "1 open file(s)"},
-		{"timeout", "142", "", "check failed; do not restart"},
-		{"error", "1", "lsof: permission denied", "check failed; do not restart"},
+		{"timeout", "142", "", "check failed; assume it is in use"},
+		{"error", "1", "lsof: permission denied", "check failed; assume it is in use"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("bash", "-c", `
