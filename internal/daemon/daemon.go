@@ -4,7 +4,10 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -68,12 +71,12 @@ type Empty struct{}
 
 // TMDBSearchMovieArgs contains arguments for the TMDBSearchMovie RPC method.
 type TMDBSearchMovieArgs struct {
-	Query string
+	Query string `arg:"query" rest:"true" doc:"Words of the title"`
 }
 
 // TMDBMovieResult is a single TMDB movie search result.
 type TMDBMovieResult struct {
-	TMDBID int
+	TmdbID int
 	Title  string
 	Year   int
 }
@@ -85,12 +88,12 @@ type TMDBSearchMovieReply struct {
 
 // TMDBSearchSeriesArgs contains arguments for the TMDBSearchSeries RPC method.
 type TMDBSearchSeriesArgs struct {
-	Query string
+	Query string `arg:"query" rest:"true" doc:"Words of the title"`
 }
 
 // TMDBSeriesResult is a single TMDB TV series search result.
 type TMDBSeriesResult struct {
-	TMDBID int
+	TmdbID int
 	Title  string
 	Year   int
 }
@@ -104,7 +107,7 @@ type TMDBSearchSeriesReply struct {
 
 // AddMovieArgs contains arguments for the AddMovie RPC method.
 type AddMovieArgs struct {
-	TMDBID int // required — use TMDBSearchMovie to find the ID first
+	TmdbID TMDBID `arg:"tmdb-id" doc:"TMDB ID, from a search"`
 }
 
 // AddMovieReply contains the reply for the AddMovie RPC method.
@@ -122,7 +125,7 @@ type AddMovieReply struct {
 // OwnMovieArgs contains arguments for the OwnMovie RPC method: explicitly
 // download a movie past its shadow status.
 type OwnMovieArgs struct {
-	TMDBID int
+	TmdbID TMDBID `arg:"tmdb-id" doc:"TMDB ID, from a search"`
 }
 
 // OwnMovieReply contains the reply for the OwnMovie RPC method.
@@ -136,8 +139,7 @@ type OwnMovieReply struct {
 
 // SearchMovieArgs contains arguments for the SearchMovie (indexer search) RPC method.
 type SearchMovieArgs struct {
-	TmdbID int    // TMDB ID (required unless Title set)
-	Title  string // alternative to TmdbID: look up by title
+	Movie MediaRef `arg:"movie" doc:"TMDB ID or title"`
 }
 
 // SearchMovieReply contains indexer search results for manual selection.
@@ -148,17 +150,15 @@ type SearchMovieReply struct {
 
 // GrabMovieReleaseArgs contains arguments for the GrabMovieRelease RPC method.
 type GrabMovieReleaseArgs struct {
-	TmdbID int    // TMDB ID (required unless Title set)
-	Title  string // alternative to TmdbID: look up by title
-	Index  int    // 1-based index into search results
+	Movie   MediaRef `arg:"movie" doc:"TMDB ID or title"`
+	Release int      `arg:"number" min:"1" doc:"Release number, as listed by releases"`
 }
 
 // SearchEpisodeArgs contains arguments for the SearchEpisode RPC method.
 type SearchEpisodeArgs struct {
-	TmdbID  int    // series TMDB ID (required unless Title set)
-	Title   string // alternative to TmdbID: look up by title
-	Season  int
-	Episode int
+	Series  MediaRef `arg:"series" doc:"TMDB ID or title"`
+	Season  int      `short:"s" required:"true" min:"0" doc:"Season number"`
+	Episode int      `short:"e" required:"true" min:"0" doc:"Episode number"`
 }
 
 // SearchEpisodeReply contains indexer search results for episode release selection.
@@ -169,11 +169,10 @@ type SearchEpisodeReply struct {
 
 // GrabEpisodeReleaseArgs contains arguments for the GrabEpisodeRelease RPC method.
 type GrabEpisodeReleaseArgs struct {
-	TmdbID  int    // series TMDB ID (required unless Title set)
-	Title   string // alternative to TmdbID: look up by title
-	Season  int
-	Episode int
-	Index   int // 1-based index into search results
+	Series  MediaRef `arg:"series" doc:"TMDB ID or title"`
+	Release int      `arg:"number" min:"1" doc:"Release number, as listed by releases"`
+	Season  int      `short:"s" required:"true" min:"0" doc:"Season number"`
+	Episode int      `short:"e" required:"true" min:"0" doc:"Episode number"`
 }
 
 // GrabEpisodeReleaseReply contains the reply for the GrabEpisodeRelease RPC method.
@@ -187,9 +186,8 @@ type GrabEpisodeReleaseReply struct {
 
 // SeriesEpisodesArgs contains arguments for the SeriesEpisodes RPC method.
 type SeriesEpisodesArgs struct {
-	TmdbID int    // series TMDB ID (required unless Title set)
-	Title  string // alternative to TmdbID: look up by title
-	Season int    // -1 for all seasons
+	Series MediaRef `arg:"series" doc:"TMDB ID or title"`
+	Season int      `short:"s" default:"-1" min:"0" doc:"Only this season"`
 }
 
 // SeriesEpisodesReply contains the reply for the SeriesEpisodes RPC method.
@@ -201,10 +199,9 @@ type SeriesEpisodesReply struct {
 
 // MovieDeleteArgs contains arguments for the MovieDelete RPC method.
 type MovieDeleteArgs struct {
-	TmdbID  int    // TMDB ID (required unless Title set)
-	Title   string // alternative to TmdbID: look up by title
-	Execute bool   // false = dry-run
-	Search  bool   // re-search after delete
+	Movie   MediaRef `arg:"movie" doc:"TMDB ID or title"`
+	Execute bool     `doc:"Delete the files; without it nothing changes"`
+	Search  bool     `doc:"Block the deleted release and search for another"`
 }
 
 // MovieDeleteReply contains the reply for the MovieDelete RPC method.
@@ -238,7 +235,7 @@ type MovieListReply struct {
 
 // AddSeriesArgs contains arguments for the AddSeries RPC method.
 type AddSeriesArgs struct {
-	TMDBID int // required — use TMDBSearchSeries to find the ID first
+	TmdbID TMDBID `arg:"tmdb-id" doc:"TMDB ID, from a search"`
 }
 
 // AddSeriesReply contains the reply for the AddSeries RPC method.
@@ -267,12 +264,12 @@ type QueueReply struct {
 
 // HistoryArgs contains optional filters for the History RPC method.
 type HistoryArgs struct {
-	MediaType string // "movie" or "episode" (empty = all)
-	Event     string // "grabbed", "completed", "failed" (empty = all)
-	Limit     int    // 0 = default 50
-	TmdbID    int    // filter to a specific movie or series by TMDB ID
-	Season    int    // episode season (used with TmdbID for episode-level filter)
-	Episode   int    // episode number (used with TmdbID for episode-level filter)
+	MediaType string `flag:"type" enum:"movie,episode" doc:"Only movies or only episodes"`
+	Event     string `enum:"grabbed,completed,failed,deleted" doc:"Only this event"`
+	Limit     int    `default:"50" min:"0" max:"500" doc:"How many entries at most"`
+	TmdbID    int    `flag:"tmdb" min:"1" doc:"Only this movie or series, by TMDB ID"`
+	Season    int    `short:"s" min:"0" doc:"Season, together with an episode"`
+	Episode   int    `short:"e" min:"1" doc:"Only this episode (needs a TMDB ID)"`
 }
 
 // HistoryReply contains the reply for the History RPC method.
@@ -282,10 +279,7 @@ type HistoryReply struct {
 
 // EvictQueueArgs identifies a single download to cancel.
 type EvictQueueArgs struct {
-	Category string // "movie" or "episode"
-	TmdbID   int
-	Season   int
-	Episode  int
+	Target MediaTarget `arg:"target" doc:"movie:TMDB_ID or episode:TMDB_ID:S01E02"`
 }
 
 // EvictQueueReply contains the result of an eviction.
@@ -355,9 +349,8 @@ type StatusReply struct {
 
 // RemoveMovieArgs contains arguments for the RemoveMovie RPC method.
 type RemoveMovieArgs struct {
-	TmdbID    int    // TMDB ID (required unless Title set)
-	Title     string // alternative to TmdbID: look up by title
-	KeepFiles bool   // If true, only remove from DB, leave files on disk
+	Movie     MediaRef `arg:"movie" doc:"TMDB ID or title"`
+	KeepFiles bool     `doc:"Only forget the movie; its files stay"`
 }
 
 // RemoveMovieReply contains the reply for the RemoveMovie RPC method.
@@ -369,8 +362,7 @@ type RemoveMovieReply struct {
 
 // RemoveSeriesArgs contains arguments for the RemoveSeries RPC method.
 type RemoveSeriesArgs struct {
-	TmdbID int    // TMDB ID (required unless Title set)
-	Title  string // alternative to TmdbID: look up by title
+	Series MediaRef `arg:"series" doc:"TMDB ID or title"`
 }
 
 // RemoveSeriesReply contains the reply for the RemoveSeries RPC method.
@@ -384,9 +376,8 @@ type RemoveSeriesReply struct {
 
 // MonitorSeasonArgs contains arguments for the MonitorSeason RPC method.
 type MonitorSeasonArgs struct {
-	TmdbID int
-	Title  string // alternative to TmdbID: look up by title
-	Season int    // specific season number (-1 means not specified)
+	Series MediaRef
+	Season int    // -1 means not specified
 	Mode   string // "", "on", "off", "latest", "all", "none"
 }
 
@@ -406,11 +397,8 @@ type MonitorSeasonReply struct {
 // For episodes via CLI: TmdbID (series) + Season + Episode identify the episode.
 // For episodes via web UI: MediaID (DB episode ID) is used directly.
 type RetryDownloadArgs struct {
-	Category string // "movie" or "episode"
-	MediaID  int64  // DB episode ID (web UI path)
-	TmdbID   int    // TMDB ID (movie tmdb_id, or series tmdb_id for episodes)
-	Season   int    // episode season (used with TmdbID for episode resolution)
-	Episode  int    // episode number (used with TmdbID for episode resolution)
+	Target  MediaTarget `arg:"target" optional:"true" doc:"movie:TMDB_ID or episode:TMDB_ID:S01E02; without it, everything that failed"`
+	MediaID int64       `cli:"-" remote:"-" doc:"Database ID, which the web page knows instead of the TMDB ID"`
 }
 
 // RetryDownloadReply contains the reply for the RetryDownload RPC method.
@@ -432,8 +420,7 @@ type RefreshSeriesReply struct {
 
 // MovieInfoArgs identifies a movie for the MovieInfo RPC.
 type MovieInfoArgs struct {
-	TmdbID int
-	Title  string
+	Movie MediaRef `arg:"movie" doc:"TMDB ID or title"`
 }
 
 // MovieInfoReply contains full movie details for investigation.
@@ -461,8 +448,7 @@ type MovieInfoReply struct {
 
 // SeriesInfoArgs identifies a series for the SeriesInfo RPC.
 type SeriesInfoArgs struct {
-	TmdbID int
-	Title  string
+	Series MediaRef `arg:"series" doc:"TMDB ID or title"`
 }
 
 // SeriesInfoReply contains full series details for investigation.
@@ -492,10 +478,10 @@ type SeriesInfoReply struct {
 
 // ForceSearchArgs triggers an immediate search for wanted items.
 type ForceSearchArgs struct {
-	TmdbID  int    // 0 = search all wanted items
-	Title   string // alternative to TmdbID
-	Season  int    // episode season (used with TmdbID)
-	Episode int    // episode number (used with TmdbID)
+	Media   MediaRef `arg:"movie-or-series" optional:"true" doc:"TMDB ID or title; without it, everything wanted"`
+	TmdbID  int      `flag:"tmdb" min:"1" remote:"-" doc:"The same, by TMDB ID"`
+	Season  int      `short:"s" min:"0" doc:"Season, together with an episode"`
+	Episode int      `short:"e" min:"1" doc:"Only this episode"`
 }
 
 // ForceSearchReply contains the result of a force search.
@@ -505,30 +491,24 @@ type ForceSearchReply struct {
 
 // --- Resolution helpers ---
 
-// resolveMovie resolves a movie by TmdbID or Title.
-func (s *Service) resolveMovie(tmdbID int, title string) (*database.Movie, error) {
-	if tmdbID != 0 {
-		m, err := s.db.FindMovieByTmdbID(tmdbID)
-		if err != nil {
-			return nil, err
-		}
-		if m == nil {
-			return nil, fmt.Errorf("no movie with TMDB ID %d", tmdbID)
-		}
-		return m, nil
+// resolveMovie resolves a movie by TMDB ID or title.
+func (s *Service) resolveMovie(ref MediaRef) (*database.Movie, error) {
+	if ref == (MediaRef{}) {
+		return nil, fmt.Errorf("TMDB ID or title is required")
 	}
-	if title != "" {
-		m, err := s.db.FindMovieByTitle(title)
-		if err != nil {
-			return nil, fmt.Errorf("no movie matching %q", title)
+	m, err := s.db.FindMovie(ref.TmdbID, ref.Title)
+	if errors.Is(err, sql.ErrNoRows) {
+		if ref.TmdbID != 0 {
+			return nil, fmt.Errorf("no movie with TMDB ID %d", ref.TmdbID)
 		}
-		return m, nil
+		return nil, fmt.Errorf("no movie matching %q", ref.Title)
 	}
-	return nil, fmt.Errorf("TMDB ID or title is required")
+	return m, err
 }
 
-// resolveSeries resolves a series by TmdbID or Title.
-func (s *Service) resolveSeries(tmdbID int, title string) (*database.Series, error) {
+// resolveSeries resolves a series by TMDB ID or title.
+func (s *Service) resolveSeries(ref MediaRef) (*database.Series, error) {
+	tmdbID, title := ref.TmdbID, ref.Title
 	if tmdbID != 0 {
 		sr, err := s.db.FindSeriesByTmdbID(tmdbID)
 		if err != nil {
@@ -657,7 +637,7 @@ func (s *Service) TMDBSearchMovie(args *TMDBSearchMovieArgs, reply *TMDBSearchMo
 	}
 	for _, r := range results {
 		reply.Results = append(reply.Results, TMDBMovieResult{
-			TMDBID: r.TMDBID,
+			TmdbID: r.TMDBID,
 			Title:  r.Title,
 			Year:   r.Year,
 		})
@@ -680,7 +660,7 @@ func (s *Service) TMDBSearchSeries(args *TMDBSearchSeriesArgs, reply *TMDBSearch
 	}
 	for _, r := range results {
 		reply.Results = append(reply.Results, TMDBSeriesResult{
-			TMDBID: r.TMDBID,
+			TmdbID: r.TMDBID,
 			Title:  r.Title,
 			Year:   r.Year,
 		})
@@ -694,11 +674,11 @@ func (s *Service) AddMovie(args *AddMovieArgs, reply *AddMovieReply) error {
 	if s.tmdb == nil {
 		return fmt.Errorf("AddMovie: TMDB client not configured")
 	}
-	if args.TMDBID == 0 {
+	if args.TmdbID == 0 {
 		return fmt.Errorf("AddMovie: TMDB ID is required (use 'udl movie search' to find it)")
 	}
 
-	movie, err := s.tmdb.GetMovie(args.TMDBID)
+	movie, err := s.tmdb.GetMovie(int(args.TmdbID))
 	if err != nil {
 		return fmt.Errorf("AddMovie: %w", err)
 	}
@@ -796,15 +776,15 @@ func (s *Service) ListMovies(args *Empty, reply *MovieListReply) error {
 // wanted, then an immediate indexer search. The default for a monitored and
 // shadow-covered movie is to NOT download; this is the manual opt-in.
 func (s *Service) OwnMovie(args *OwnMovieArgs, reply *OwnMovieReply) error {
-	if args.TMDBID == 0 {
+	if args.TmdbID == 0 {
 		return fmt.Errorf("OwnMovie: TMDB ID is required")
 	}
-	movie, err := s.db.FindMovieByTmdbID(args.TMDBID)
+	movie, err := s.db.FindMovieByTmdbID(int(args.TmdbID))
 	if err != nil {
 		return fmt.Errorf("OwnMovie: %w", err)
 	}
 	if movie == nil {
-		return fmt.Errorf("OwnMovie: movie %d is not tracked — add it first ('udl movie add %d')", args.TMDBID, args.TMDBID)
+		return fmt.Errorf("OwnMovie: movie %d is not tracked — add it first ('udl movie add %d')", args.TmdbID, args.TmdbID)
 	}
 	reply.Title = movie.Title
 	reply.Year = movie.Year
@@ -856,7 +836,7 @@ func (s *Service) SearchMovie(args *SearchMovieArgs, reply *SearchMovieReply) er
 		return fmt.Errorf("SearchMovie: no indexers configured")
 	}
 
-	movie, err := s.resolveMovie(args.TmdbID, args.Title)
+	movie, err := s.resolveMovie(args.Movie)
 	if err != nil {
 		return fmt.Errorf("SearchMovie: %w", err)
 	}
@@ -891,11 +871,11 @@ func (s *Service) GrabMovieRelease(args *GrabMovieReleaseArgs, reply *GrabMovieR
 	if len(s.indexers) == 0 {
 		return fmt.Errorf("GrabMovieRelease: no indexers configured")
 	}
-	if args.Index < 1 {
+	if args.Release < 1 {
 		return fmt.Errorf("GrabMovieRelease: index must be >= 1")
 	}
 
-	movie, err := s.resolveMovie(args.TmdbID, args.Title)
+	movie, err := s.resolveMovie(args.Movie)
 	if err != nil {
 		return fmt.Errorf("GrabMovieRelease: %w", err)
 	}
@@ -919,11 +899,11 @@ func (s *Service) GrabMovieRelease(args *GrabMovieReleaseArgs, reply *GrabMovieR
 	if len(releases) == 0 {
 		return fmt.Errorf("GrabMovieRelease: no releases found for %q", movie.Title)
 	}
-	if args.Index > len(releases) {
-		return fmt.Errorf("GrabMovieRelease: index %d out of range (1-%d)", args.Index, len(releases))
+	if args.Release > len(releases) {
+		return fmt.Errorf("GrabMovieRelease: index %d out of range (1-%d)", args.Release, len(releases))
 	}
 
-	sr := releases[args.Index-1]
+	sr := releases[args.Release-1]
 
 	// Check for active download — movie must be in wanted/failed state to enqueue.
 	if movie.Status != "wanted" && movie.Status != "failed" {
@@ -958,7 +938,7 @@ func (s *Service) SearchEpisode(args *SearchEpisodeArgs, reply *SearchEpisodeRep
 		return fmt.Errorf("SearchEpisode: no indexers configured")
 	}
 
-	series, err := s.resolveSeries(args.TmdbID, args.Title)
+	series, err := s.resolveSeries(args.Series)
 	if err != nil {
 		return fmt.Errorf("SearchEpisode: %w", err)
 	}
@@ -999,11 +979,11 @@ func (s *Service) GrabEpisodeRelease(args *GrabEpisodeReleaseArgs, reply *GrabEp
 	if len(s.indexers) == 0 {
 		return fmt.Errorf("GrabEpisodeRelease: no indexers configured")
 	}
-	if args.Index < 1 {
+	if args.Release < 1 {
 		return fmt.Errorf("GrabEpisodeRelease: index must be >= 1")
 	}
 
-	series, err := s.resolveSeries(args.TmdbID, args.Title)
+	series, err := s.resolveSeries(args.Series)
 	if err != nil {
 		return fmt.Errorf("GrabEpisodeRelease: %w", err)
 	}
@@ -1035,11 +1015,11 @@ func (s *Service) GrabEpisodeRelease(args *GrabEpisodeReleaseArgs, reply *GrabEp
 	if len(releases) == 0 {
 		return fmt.Errorf("GrabEpisodeRelease: no releases found for %q S%02dE%02d", series.Title, args.Season, args.Episode)
 	}
-	if args.Index > len(releases) {
-		return fmt.Errorf("GrabEpisodeRelease: index %d out of range (1-%d)", args.Index, len(releases))
+	if args.Release > len(releases) {
+		return fmt.Errorf("GrabEpisodeRelease: index %d out of range (1-%d)", args.Release, len(releases))
 	}
 
-	sr := releases[args.Index-1]
+	sr := releases[args.Release-1]
 
 	if ep.Status != "wanted" && ep.Status != "failed" {
 		return fmt.Errorf("GrabEpisodeRelease: S%02dE%02d is %s, not available for download", args.Season, args.Episode, ep.Status)
@@ -1071,7 +1051,7 @@ func (s *Service) GrabEpisodeRelease(args *GrabEpisodeReleaseArgs, reply *GrabEp
 
 // SeriesEpisodes returns episodes for a series, optionally filtered by season.
 func (s *Service) SeriesEpisodes(args *SeriesEpisodesArgs, reply *SeriesEpisodesReply) error {
-	series, err := s.resolveSeries(args.TmdbID, args.Title)
+	series, err := s.resolveSeries(args.Series)
 	if err != nil {
 		return fmt.Errorf("SeriesEpisodes: %w", err)
 	}
@@ -1099,7 +1079,7 @@ func (s *Service) SeriesEpisodes(args *SeriesEpisodesArgs, reply *SeriesEpisodes
 
 // MovieDelete deletes a movie's file, resets to wanted, and optionally re-searches.
 func (s *Service) MovieDelete(args *MovieDeleteArgs, reply *MovieDeleteReply) error {
-	movie, err := s.resolveMovie(args.TmdbID, args.Title)
+	movie, err := s.resolveMovie(args.Movie)
 	if err != nil {
 		return fmt.Errorf("MovieDelete: %w", err)
 	}
@@ -1175,11 +1155,11 @@ func (s *Service) AddSeries(args *AddSeriesArgs, reply *AddSeriesReply) error {
 	if s.tmdb == nil {
 		return fmt.Errorf("AddSeries: TMDB client not configured")
 	}
-	if args.TMDBID == 0 {
+	if args.TmdbID == 0 {
 		return fmt.Errorf("AddSeries: TMDB ID is required (use 'udl tv search' to find it)")
 	}
 
-	series, err := s.tmdb.GetSeries(args.TMDBID)
+	series, err := s.tmdb.GetSeries(int(args.TmdbID))
 	if err != nil {
 		return fmt.Errorf("AddSeries: %w", err)
 	}
@@ -1288,7 +1268,7 @@ func (s *Service) Queue(args *Empty, reply *QueueReply) error {
 // ClearQueueReply contains the reply for the ClearQueue RPC method.
 // ClearQueueArgs contains arguments for the ClearQueue RPC method.
 type ClearQueueArgs struct {
-	Unmonitored bool // only clear unmonitored episodes
+	Unmonitored bool `doc:"Only episodes that are no longer monitored"`
 }
 
 type ClearQueueReply struct {
@@ -1314,8 +1294,8 @@ func (s *Service) ClearQueue(args *ClearQueueArgs, reply *ClearQueueReply) error
 
 // StatusLogArgs selects entries of the status log.
 type StatusLogArgs struct {
-	Title string // part of a title; empty for everything
-	Limit int
+	Title string `arg:"title" optional:"true" doc:"Part of a title"`
+	Limit int    `short:"n" default:"30" min:"1" max:"500" doc:"How many changes to show"`
 }
 
 // StatusLogReply contains the reply for the StatusLog RPC method.
@@ -1355,36 +1335,15 @@ func (s *Service) ResumeAll(args *Empty, reply *Empty) error {
 
 // EvictQueue cancels a single download and resets the media item to wanted.
 func (s *Service) EvictQueue(args *EvictQueueArgs, reply *EvictQueueReply) error {
-	switch args.Category {
-	case "movie":
-		movie, err := s.resolveMovie(args.TmdbID, "")
-		if err != nil {
-			return fmt.Errorf("EvictQueue: %w", err)
-		}
-		if err := s.db.CancelDownload("movie", movie.ID); err != nil {
-			return fmt.Errorf("EvictQueue: %w", err)
-		}
-		reply.Title = movie.Title
-	case "episode":
-		series, err := s.resolveSeries(args.TmdbID, "")
-		if err != nil {
-			return fmt.Errorf("EvictQueue: %w", err)
-		}
-		ep, err := s.db.FindEpisode(series.ID, args.Season, args.Episode)
-		if err != nil {
-			return fmt.Errorf("EvictQueue: %w", err)
-		}
-		if ep == nil {
-			return fmt.Errorf("EvictQueue: episode S%02dE%02d not found", args.Season, args.Episode)
-		}
-		if err := s.db.CancelDownload("episode", ep.ID); err != nil {
-			return fmt.Errorf("EvictQueue: %w", err)
-		}
-		reply.Title = fmt.Sprintf("%s S%02dE%02d", series.Title, args.Season, args.Episode)
-	default:
-		return fmt.Errorf("EvictQueue: invalid category %q", args.Category)
+	id, title, err := s.resolveTarget(args.Target)
+	if err == nil {
+		err = s.db.CancelDownload(args.Target.Category, id)
 	}
-	s.log.Info("evicted from queue", "category", args.Category, "title", reply.Title)
+	if err != nil {
+		return fmt.Errorf("EvictQueue: %w", err)
+	}
+	reply.Title = title
+	s.log.Info("evicted from queue", "category", args.Target.Category, "title", title)
 	return nil
 }
 
@@ -1429,7 +1388,7 @@ func (s *Service) History(args *HistoryArgs, reply *HistoryReply) error {
 		// Try series.
 		series, _ := s.db.FindSeriesByTmdbID(args.TmdbID)
 		if series != nil {
-			if args.Season > 0 && args.Episode > 0 {
+			if args.Episode > 0 {
 				ep, err := s.db.FindEpisode(series.ID, args.Season, args.Episode)
 				if err != nil || ep == nil {
 					return fmt.Errorf("History: episode S%02dE%02d not found", args.Season, args.Episode)
@@ -1507,7 +1466,7 @@ func (s *Service) Status(args *Empty, reply *StatusReply) error {
 
 // RemoveMovie removes a movie from the database and deletes its files from disk.
 func (s *Service) RemoveMovie(args *RemoveMovieArgs, reply *RemoveMovieReply) error {
-	movie, err := s.resolveMovie(args.TmdbID, args.Title)
+	movie, err := s.resolveMovie(args.Movie)
 	if err != nil {
 		return fmt.Errorf("RemoveMovie: %w", err)
 	}
@@ -1532,7 +1491,7 @@ func (s *Service) RemoveMovie(args *RemoveMovieArgs, reply *RemoveMovieReply) er
 
 // RemoveSeries removes a series and its episodes from the database (not from disk).
 func (s *Service) RemoveSeries(args *RemoveSeriesArgs, reply *RemoveSeriesReply) error {
-	series, err := s.resolveSeries(args.TmdbID, args.Title)
+	series, err := s.resolveSeries(args.Series)
 	if err != nil {
 		return fmt.Errorf("RemoveSeries: %w", err)
 	}
@@ -1544,7 +1503,7 @@ func (s *Service) RemoveSeries(args *RemoveSeriesArgs, reply *RemoveSeriesReply)
 
 // MonitorSeason manages per-season monitoring for a series.
 func (s *Service) MonitorSeason(args *MonitorSeasonArgs, reply *MonitorSeasonReply) error {
-	series, err := s.resolveSeries(args.TmdbID, args.Title)
+	series, err := s.resolveSeries(args.Series)
 	if err != nil {
 		return fmt.Errorf("MonitorSeason: %w", err)
 	}
@@ -1595,61 +1554,9 @@ func (s *Service) MonitorSeason(args *MonitorSeasonArgs, reply *MonitorSeasonRep
 // RetryDownload resets failed media items to wanted and re-searches for them.
 // The failed release is already blocklisted, so re-search will pick a different one.
 func (s *Service) RetryDownload(args *RetryDownloadArgs, reply *RetryDownloadReply) error {
-	if args.Category == "movie" && args.TmdbID != 0 {
-		// Single movie retry by TMDB ID.
-		movie, err := s.db.FindMovieByTmdbID(args.TmdbID)
-		if err != nil {
+	if args.Target.Category != "" {
+		if err := s.retryOne(args); err != nil {
 			return fmt.Errorf("RetryDownload: %w", err)
-		}
-		if movie == nil {
-			return fmt.Errorf("RetryDownload: no movie with TMDB ID %d", args.TmdbID)
-		}
-		if err := s.db.ResetMediaForRetry("movie", movie.ID); err != nil {
-			return fmt.Errorf("RetryDownload: %w", err)
-		}
-		if err := s.db.ResetGrabCounter("movie", movie.ID); err != nil {
-			s.log.Error("RetryDownload: reset grab counter failed", "movie_id", movie.ID, "error", err)
-		}
-		if len(s.indexers) > 0 {
-			s.retryMedia("movie", movie.ID)
-		}
-		reply.Count = 1
-	} else if args.Category == "episode" && args.TmdbID != 0 && args.Season > 0 {
-		// Single episode retry by series TMDB ID + season/episode.
-		series, err := s.db.FindSeriesByTmdbID(args.TmdbID)
-		if err != nil {
-			return fmt.Errorf("RetryDownload: %w", err)
-		}
-		if series == nil {
-			return fmt.Errorf("RetryDownload: no series with TMDB ID %d", args.TmdbID)
-		}
-		ep, err := s.db.FindEpisode(series.ID, args.Season, args.Episode)
-		if err != nil {
-			return fmt.Errorf("RetryDownload: %w", err)
-		}
-		if ep == nil {
-			return fmt.Errorf("RetryDownload: no episode S%02dE%02d for series TMDB %d", args.Season, args.Episode, args.TmdbID)
-		}
-		if err := s.db.ResetMediaForRetry("episode", ep.ID); err != nil {
-			return fmt.Errorf("RetryDownload: %w", err)
-		}
-		if err := s.db.ResetGrabCounter("episode", ep.ID); err != nil {
-			s.log.Error("RetryDownload: reset grab counter failed", "episode_id", ep.ID, "error", err)
-		}
-		if len(s.indexers) > 0 {
-			s.retryMedia("episode", ep.ID)
-		}
-		reply.Count = 1
-	} else if args.Category != "" && args.MediaID > 0 {
-		// Single retry by DB media ID (web UI path).
-		if err := s.db.ResetMediaForRetry(args.Category, args.MediaID); err != nil {
-			return fmt.Errorf("RetryDownload: %w", err)
-		}
-		if err := s.db.ResetGrabCounter(args.Category, args.MediaID); err != nil {
-			s.log.Error("RetryDownload: reset grab counter failed", "category", args.Category, "media_id", args.MediaID, "error", err)
-		}
-		if len(s.indexers) > 0 {
-			s.retryMedia(args.Category, args.MediaID)
 		}
 		reply.Count = 1
 	} else {
@@ -1674,6 +1581,67 @@ func (s *Service) RetryDownload(args *RetryDownloadArgs, reply *RetryDownloadRep
 	}
 	s.log.Info("retried failed downloads", "count", reply.Count)
 	return nil
+}
+
+// retryOne puts one failed item back to wanted and searches for it.
+func (s *Service) retryOne(args *RetryDownloadArgs) error {
+	category, id := args.Target.Category, args.MediaID // the web page knows the ID
+	if id == 0 {
+		var err error
+		if id, _, err = s.resolveTarget(args.Target); err != nil {
+			return err
+		}
+	}
+	var status string
+	if category == "movie" {
+		m, err := s.db.GetMovie(id)
+		if err != nil {
+			return err
+		}
+		status = m.Status
+	} else {
+		ep, err := s.db.GetEpisode(id)
+		if err != nil {
+			return err
+		}
+		status = ep.Status
+	}
+	if status != "failed" && status != "wanted" {
+		return fmt.Errorf("nothing to retry: it is %s", status)
+	}
+	if err := s.db.ResetMediaForRetry(category, id); err != nil {
+		return err
+	}
+	if err := s.db.ResetGrabCounter(category, id); err != nil {
+		s.log.Error("retry: reset grab counter failed", "category", category, "media_id", id, "error", err)
+	}
+	if len(s.indexers) > 0 {
+		s.retryMedia(category, id)
+	}
+	return nil
+}
+
+// resolveTarget finds the row of a movie or episode, and its name.
+func (s *Service) resolveTarget(t MediaTarget) (id int64, title string, err error) {
+	if t.Category == "movie" {
+		m, err := s.resolveMovie(MediaRef{TmdbID: t.TmdbID})
+		if err != nil {
+			return 0, "", err
+		}
+		return m.ID, m.Title, nil
+	}
+	series, err := s.resolveSeries(MediaRef{TmdbID: t.TmdbID})
+	if err != nil {
+		return 0, "", err
+	}
+	ep, err := s.db.FindEpisode(series.ID, t.Season, t.Episode)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, "", err
+	}
+	if ep == nil {
+		return 0, "", fmt.Errorf("%s has no episode S%02dE%02d", series.Title, t.Season, t.Episode)
+	}
+	return ep.ID, fmt.Sprintf("%s S%02dE%02d", series.Title, t.Season, t.Episode), nil
 }
 
 // retryMedia re-searches indexers for a specific media item.
@@ -1723,9 +1691,9 @@ type BlocklistReply struct {
 // BlocklistRemoveArgs contains arguments for the BlocklistRemove RPC method.
 // Either ID, or a combination of Media and Reason, identifies what to remove.
 type BlocklistRemoveArgs struct {
-	ID     int64
-	Media  string // e.g. "movie:1419406"
-	Reason string // substring match against reason and release title
+	ID     int64  `arg:"id" optional:"true" min:"1" doc:"Entry number, from the blocklist"`
+	Media  string `doc:"Every entry of one item, e.g. movie:1419406"`
+	Reason string `doc:"Every entry whose reason or release contains this"`
 }
 
 // BlocklistClearReply contains the reply for the BlocklistClear RPC method.
@@ -1750,9 +1718,9 @@ type PlexServersReply struct {
 
 // PlexCheckArgs contains arguments for the PlexCheck RPC method.
 type PlexCheckArgs struct {
-	TmdbID  int // TMDB ID of a movie or series (required)
-	Season  int // optional season filter (TV only, 0 = all)
-	Episode int // optional episode filter (TV only, 0 = all)
+	TmdbID  TMDBID `arg:"tmdb-id" doc:"TMDB ID, from a search"`
+	Season  int    `short:"s" min:"0" doc:"Only this season of a series"`
+	Episode int    `short:"e" min:"0" doc:"Only this episode"`
 }
 
 // PlexCheckReply contains the reply for the PlexCheck RPC method.
@@ -1767,7 +1735,7 @@ type PlexCheckReply struct {
 
 // PlexCleanupArgs contains arguments for the PlexCleanup RPC method.
 type PlexCleanupArgs struct {
-	Days int // minimum age in days since added to Plex (default 90)
+	Days int // Only media added at least this many days ago
 }
 
 // PlexCleanupItem describes a single media item considered for cleanup.
@@ -1812,12 +1780,11 @@ type DeleteItem struct {
 
 // TVDeleteArgs contains arguments for the TVDelete RPC method.
 type TVDeleteArgs struct {
-	TmdbID  int
-	Title   string // alternative to TmdbID: look up by title
-	Season  int    // -1 means all seasons
-	Episode int    // -1 means all episodes in season
-	Execute bool   // false = dry-run
-	Search  bool   // re-search after delete (blocklists old NZB if present)
+	Series  MediaRef `arg:"series" doc:"TMDB ID or title"`
+	Season  int      `short:"s" default:"-1" min:"0" doc:"Only this season"`
+	Episode int      `short:"e" default:"-1" min:"0" doc:"Only this episode (needs a season)"`
+	Execute bool     `doc:"Delete the files; without it nothing changes"`
+	Search  bool     `doc:"Block the deleted release and search for another"`
 }
 
 // TVDeleteReply contains the reply for the TVDelete RPC method.
@@ -1828,8 +1795,8 @@ type TVDeleteReply struct {
 
 // LibraryPruneArgs contains arguments for the LibraryPrune RPC method.
 type LibraryPruneArgs struct {
-	Unmonitored bool
-	Execute     bool // false = dry-run
+	Unmonitored bool `doc:"Required: say that unmonitored episodes are meant"`
+	Execute     bool `doc:"Delete the files; without it nothing changes"`
 }
 
 // LibraryPruneReply contains the reply for the LibraryPrune RPC method.
@@ -1897,8 +1864,8 @@ func (s *Service) BlocklistClear(args *Empty, reply *BlocklistClearReply) error 
 
 // NZBSearchArgs contains arguments for the NZBSearch RPC method.
 type NZBSearchArgs struct {
-	Query    string
-	Category string // Newznab category code, e.g. "3010"
+	Query    string `arg:"query" rest:"true" doc:"What to search for"`
+	Category string `flag:"cat" doc:"Newznab category code, e.g. 3010 for MP3"`
 }
 
 // NZBSearchResult is a single search result for raw NZB search.
@@ -1962,8 +1929,8 @@ func (s *Service) NZBSearch(args *NZBSearchArgs, reply *NZBSearchReply) error {
 
 // NZBGrabArgs contains arguments for the NZBGrab RPC method.
 type NZBGrabArgs struct {
-	NzbURL    string // direct NZB download URL
-	OutputDir string // where to put the final files
+	NzbURL    string `arg:"nzb-url" doc:"Direct link to the NZB, from nzb search"`
+	OutputDir string `flag:"output" short:"o" default:"." remote:"-" doc:"Where to put the files"`
 }
 
 // NZBGrabReply is the response from NZBGrab.
@@ -2158,11 +2125,11 @@ func (s *Service) PlexCheck(args *PlexCheckArgs, reply *PlexCheckReply) error {
 	if s.plex == nil {
 		return fmt.Errorf("PlexCheck: Plex integration not configured (set plex.token or PLEX_TOKEN)")
 	}
-	if args.TmdbID == 0 {
+	if int(args.TmdbID) == 0 {
 		return fmt.Errorf("PlexCheck: TMDB ID is required")
 	}
 
-	movie, err := s.db.FindMovieByTmdbID(args.TmdbID)
+	movie, err := s.db.FindMovieByTmdbID(int(args.TmdbID))
 	if err != nil {
 		return fmt.Errorf("PlexCheck: %w", err)
 	}
@@ -2186,12 +2153,12 @@ func (s *Service) PlexCheck(args *PlexCheckArgs, reply *PlexCheckReply) error {
 		return nil
 	}
 
-	series, err := s.db.FindSeriesByTmdbID(args.TmdbID)
+	series, err := s.db.FindSeriesByTmdbID(int(args.TmdbID))
 	if err != nil {
 		return fmt.Errorf("PlexCheck: %w", err)
 	}
 	if series == nil {
-		return fmt.Errorf("PlexCheck: no movie or series with TMDB ID %d (use 'udl movie add' or 'udl tv add' first)", args.TmdbID)
+		return fmt.Errorf("PlexCheck: no movie or series with TMDB ID %d (use 'udl movie add' or 'udl tv add' first)", int(args.TmdbID))
 	}
 
 	reply.MediaType = "tv"
@@ -2570,7 +2537,7 @@ func (s *Service) PlexCleanup(args *PlexCleanupArgs, reply *PlexCleanupReply) er
 // Dry-run by default; set Execute=true to actually delete.
 // When Search=true and Execute=true, blocklists the old NZB (if UDL-downloaded) and re-searches.
 func (s *Service) TVDelete(args *TVDeleteArgs, reply *TVDeleteReply) error {
-	series, err := s.resolveSeries(args.TmdbID, args.Title)
+	series, err := s.resolveSeries(args.Series)
 	if err != nil {
 		return fmt.Errorf("TVDelete: %w", err)
 	}
@@ -2703,7 +2670,7 @@ func (s *Service) LibraryPrune(args *LibraryPruneArgs, reply *LibraryPruneReply)
 
 // ScheduleArgs contains arguments for the Schedule RPC method.
 type ScheduleArgs struct {
-	Days int // number of days to look ahead (default 30)
+	Days int `default:"30" min:"1" max:"3650" doc:"How many days ahead"`
 }
 
 // ScheduleReply contains the reply for the Schedule RPC method.
@@ -2866,7 +2833,7 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 	if cfg.Web.Port > 0 {
 		retryFn := func(category string, mediaID int64) error {
 			var reply RetryDownloadReply
-			return svc.RetryDownload(&RetryDownloadArgs{Category: category, MediaID: mediaID}, &reply)
+			return svc.RetryDownload(&RetryDownloadArgs{Target: MediaTarget{Category: category}, MediaID: mediaID}, &reply)
 		}
 		pauseFn := func(pause bool) {
 			if pause {
@@ -2909,11 +2876,11 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 			if err := svc.TMDBSearchMovie(&TMDBSearchMovieArgs{Query: query}, &movieReply); err == nil {
 				for _, m := range movieReply.Results {
 					exists := false
-					if existing, _ := db.FindMovieByTmdbID(m.TMDBID); existing != nil {
+					if existing, _ := db.FindMovieByTmdbID(m.TmdbID); existing != nil {
 						exists = true
 					}
 					results = append(results, web.TMDBResult{
-						TMDBID: m.TMDBID, Title: m.Title, Year: m.Year,
+						TMDBID: m.TmdbID, Title: m.Title, Year: m.Year,
 						Category: "movie", Exists: exists,
 					})
 				}
@@ -2923,11 +2890,11 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 			if err := svc.TMDBSearchSeries(&TMDBSearchSeriesArgs{Query: query}, &tvReply); err == nil {
 				for _, s := range tvReply.Results {
 					exists := false
-					if existing, _ := db.FindSeriesByTmdbID(s.TMDBID); existing != nil {
+					if existing, _ := db.FindSeriesByTmdbID(s.TmdbID); existing != nil {
 						exists = true
 					}
 					results = append(results, web.TMDBResult{
-						TMDBID: s.TMDBID, Title: s.Title, Year: s.Year,
+						TMDBID: s.TmdbID, Title: s.Title, Year: s.Year,
 						Category: "tv", Exists: exists,
 					})
 				}
@@ -2939,7 +2906,7 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 		addMediaFn := func(category string, tmdbID int) (string, error) {
 			if category == "movie" {
 				var reply AddMovieReply
-				if err := svc.AddMovie(&AddMovieArgs{TMDBID: tmdbID}, &reply); err != nil {
+				if err := svc.AddMovie(&AddMovieArgs{TmdbID: TMDBID(tmdbID)}, &reply); err != nil {
 					return "", err
 				}
 				if reply.AlreadyExists {
@@ -2951,7 +2918,7 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 				return "added", nil
 			}
 			var reply AddSeriesReply
-			if err := svc.AddSeries(&AddSeriesArgs{TMDBID: tmdbID}, &reply); err != nil {
+			if err := svc.AddSeries(&AddSeriesArgs{TmdbID: TMDBID(tmdbID)}, &reply); err != nil {
 				return "", err
 			}
 			if reply.AlreadyExists {
@@ -2975,7 +2942,7 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 				title = movie.Title
 				year = movie.Year
 				var reply SearchMovieReply
-				if err := svc.SearchMovie(&SearchMovieArgs{TmdbID: movie.TmdbID}, &reply); err != nil {
+				if err := svc.SearchMovie(&SearchMovieArgs{Movie: MediaRef{TmdbID: movie.TmdbID}}, &reply); err != nil {
 					return nil, title, year, "", nil, err
 				}
 				releases = reply.Results
@@ -2993,7 +2960,7 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 				year = series.Year
 				var reply SearchEpisodeReply
 				if err := svc.SearchEpisode(&SearchEpisodeArgs{
-					TmdbID: series.TmdbID, Season: ep.Season, Episode: ep.Episode,
+					Series: MediaRef{TmdbID: series.TmdbID}, Season: ep.Season, Episode: ep.Episode,
 				}, &reply); err != nil {
 					return nil, title, year, "", nil, err
 				}
@@ -3243,7 +3210,7 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 			if err != nil {
 				return "", err
 			}
-			args := &MovieDeleteArgs{TmdbID: movie.TmdbID, Execute: true, Search: search}
+			args := &MovieDeleteArgs{Movie: MediaRef{TmdbID: movie.TmdbID}, Execute: true, Search: search}
 			var reply MovieDeleteReply
 			if err := svc.MovieDelete(args, &reply); err != nil {
 				return "", err
@@ -3264,7 +3231,7 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 				return "", err
 			}
 			args := &TVDeleteArgs{
-				TmdbID:  series.TmdbID,
+				Series:  MediaRef{TmdbID: series.TmdbID},
 				Season:  ep.Season,
 				Episode: ep.Episode,
 				Execute: true,
@@ -3419,7 +3386,7 @@ func ServeCommands(ln net.Listener, cfg *config.Config, db *database.DB, tc *tmd
 
 // MovieInfo returns full details about a single movie for investigation.
 func (s *Service) MovieInfo(args *MovieInfoArgs, reply *MovieInfoReply) error {
-	movie, err := s.db.GetMovieFull(args.TmdbID, args.Title)
+	movie, err := s.resolveMovie(args.Movie)
 	if err != nil {
 		return fmt.Errorf("MovieInfo: %w", err)
 	}
@@ -3479,7 +3446,7 @@ func (s *Service) MovieInfo(args *MovieInfoArgs, reply *MovieInfoReply) error {
 
 // SeriesInfo returns full details about a series for investigation.
 func (s *Service) SeriesInfo(args *SeriesInfoArgs, reply *SeriesInfoReply) error {
-	series, err := s.resolveSeries(args.TmdbID, args.Title)
+	series, err := s.resolveSeries(args.Series)
 	if err != nil {
 		return fmt.Errorf("SeriesInfo: %w", err)
 	}
@@ -3540,8 +3507,10 @@ func (s *Service) SeriesInfo(args *SeriesInfoArgs, reply *SeriesInfoReply) error
 
 // ForceSearch triggers an immediate indexer search for wanted items.
 func (s *Service) ForceSearch(args *ForceSearchArgs, reply *ForceSearchReply) error {
+	title, tmdbID := args.Media.Title, cmp.Or(args.TmdbID, args.Media.TmdbID)
+
 	// No specific item — search all wanted.
-	if args.TmdbID == 0 && args.Title == "" {
+	if tmdbID == 0 && title == "" {
 		if !s.tryStartBatchSearch() {
 			s.log.Info("force search: batch already running")
 			reply.Count = 0
@@ -3567,16 +3536,15 @@ func (s *Service) ForceSearch(args *ForceSearchArgs, reply *ForceSearchReply) er
 	}
 
 	// Try movie.
-	tmdbID := args.TmdbID
-	if tmdbID == 0 && args.Title != "" {
+	if tmdbID == 0 && title != "" {
 		// Resolve title to TmdbID.
-		movie, err := s.db.FindMovieByTitle(args.Title)
+		movie, err := s.db.FindMovieByTitle(title)
 		if err == nil && movie != nil {
 			tmdbID = movie.TmdbID
 		} else {
-			series, err := s.db.FindSeriesByTitle(args.Title)
+			series, err := s.db.FindSeriesByTitle(title)
 			if err != nil || series == nil {
-				return fmt.Errorf("ForceSearch: no movie or series matching %q", args.Title)
+				return fmt.Errorf("ForceSearch: no movie or series matching %q", title)
 			}
 			tmdbID = series.TmdbID
 		}
@@ -3596,7 +3564,7 @@ func (s *Service) ForceSearch(args *ForceSearchArgs, reply *ForceSearchReply) er
 		return fmt.Errorf("ForceSearch: no movie or series with TMDB ID %d", tmdbID)
 	}
 
-	if args.Season > 0 && args.Episode > 0 {
+	if args.Episode > 0 {
 		ep, err := s.db.FindEpisode(series.ID, args.Season, args.Episode)
 		if err != nil || ep == nil {
 			return fmt.Errorf("ForceSearch: episode S%02dE%02d not found", args.Season, args.Episode)

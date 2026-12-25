@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 // Every group starts from a fresh one.
 var goldenCases = [][]string{
 	{"movie list"},
-	{"movie info 101", "movie info Queued", "movie info 999"},
+	{"movie info 101", "movie info Queued", "movie info 104", "movie info 999"},
 	{"movie releases 101", "movie releases Nowhere", "movie grab 101 1", "movie grab 101 x"},
 	{"movie add abc", "movie own abc"},
 	{"movie delete Have", "movie delete 102 --execute", "movie list", "movie delete 101"},
@@ -56,20 +56,21 @@ var goldenCases = [][]string{
 	{"tv refresh"},
 	{"queue", "queue pause", "queue resume", "queue log -n 3", "queue log Queued"},
 	{"queue evict movie:104", "queue", "queue evict movie", "queue evict show:1", "queue evict movie:x", "queue evict episode:201", "queue evict episode:201:x", "queue evict episode:201:S01E02"},
-	{"queue retry", "queue retry movie:105", "queue retry episode:201:S01E02", "queue retry nope"},
+	{"queue retry episode:201:S00E01", "queue retry", "queue retry movie:105", "queue retry episode:201:S01E02", "queue retry nope"},
 	{"queue clear --unmonitored", "queue clear", "queue"},
-	{"history", "history --type movie", "history --event completed --limit 1", "history --tmdb 102", "history --tmdb 201 -s 1 -e 1"},
+	{"history", "history --type movie", "history --event completed --limit 1", "history --tmdb 102", "history --tmdb 201 -s 1 -e 1", "history --tmdb 201 -s 0 -e 1"},
 	{"blocklist", "blocklist --all", "blocklist remove 1", "blocklist remove", "blocklist remove x", "blocklist remove --media movie:105", "blocklist clear", "blocklist"},
 	{"wanted", "schedule", "schedule --days 400"},
 	{"library verify", "library verify --all", "library cleanup", "library cleanup --delete --execute", "library cleanup --all"},
 	{"library prune", "library prune --unmonitored", "library prune --unmonitored --execute"},
 	{"library prune-incomplete", "library prune-incomplete --execute"},
 	{"library import $HOME/inbox", "library import $HOME/inbox --execute", "library import"},
-	{"search-trigger 999", "search-trigger --tmdb 201 -s 9 -e 9"},
+	{"search-trigger 999", "search-trigger --tmdb 201 -s 9 -e 9", "search-trigger 201 -s 0 -e 1"},
 	{"plex servers", "plex check 102", "plex check x", "plex cleanup", "plex probe"},
 	{"nzb search some words", "nzb grab"},
 	{"shadow list", "shadow create kids --type movie --mount $HOME/kids", "shadow create kids --type movie --mount $HOME/kids", "shadow create x --type nope", "shadow create x --type show", "shadow add kids Friend Movies", "shadow add none a b", "shadow list", "shadow exclude kids", "shadow exclude kids --title Muppets", "shadow exclude kids", "shadow include kids 550", "shadow covered 102", "shadow manifest none", "shadow sources none"},
 	{"config show", "config check"},
+	{"movie list --json", "movie info 104 --json", "tv list --json", "queue --json", "history --limit 2 --json", "blocklist --json", "library verify --json", "tv delete 201 --json"},
 }
 
 func TestGolden(t *testing.T) {
@@ -79,6 +80,9 @@ func TestGolden(t *testing.T) {
 		for _, line := range group {
 			fmt.Fprintf(&got, "$ udl %s\n%s\n", line, runCLI(t, home, line))
 		}
+	}
+	if strings.Contains(got.String(), "SECRET") {
+		t.Error("output shows an indexer's API key")
 	}
 	golden := filepath.Join("testdata", "cli.golden")
 	if *update {

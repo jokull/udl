@@ -1443,30 +1443,22 @@ func (db *DB) FindMovieByTitle(title string) (*Movie, error) {
 	return &m, nil
 }
 
-// GetMovieFull returns a movie with all fields including download columns.
-// Resolves by TmdbID or Title (case-insensitive).
-func (db *DB) GetMovieFull(tmdbID int, title string) (*Movie, error) {
+// FindMovie returns a movie with its download columns, by TMDB ID or, without
+// one, by title (case-insensitive).
+func (db *DB) FindMovie(tmdbID int, title string) (*Movie, error) {
+	where, key := "tmdb_id = ?", any(tmdbID)
+	if tmdbID == 0 {
+		where, key = "LOWER(title) = LOWER(?)", title
+	}
 	var m Movie
-	var err error
-	q := `SELECT id, tmdb_id, imdb_id, title, year, status, quality, file_path, added_at,
+	err := db.QueryRow(`SELECT id, tmdb_id, imdb_id, title, year, status, quality, file_path, added_at,
 	             nzb_url, nzb_name, download_progress, download_size, download_bytes,
 	             download_error, download_source, download_started_at
-	      FROM movies`
-	if tmdbID != 0 {
-		err = db.QueryRow(q+" WHERE tmdb_id = ?", tmdbID).Scan(
-			&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year,
-			&m.Status, &m.Quality, &m.FilePath, &m.AddedAt,
-			&m.NzbURL, &m.NzbName, &m.DownloadProgress, &m.DownloadSize, &m.DownloadBytes,
-			&m.DownloadError, &m.DownloadSource, &m.DownloadStartedAt)
-	} else if title != "" {
-		err = db.QueryRow(q+" WHERE LOWER(title) = LOWER(?) LIMIT 1", title).Scan(
-			&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year,
-			&m.Status, &m.Quality, &m.FilePath, &m.AddedAt,
-			&m.NzbURL, &m.NzbName, &m.DownloadProgress, &m.DownloadSize, &m.DownloadBytes,
-			&m.DownloadError, &m.DownloadSource, &m.DownloadStartedAt)
-	} else {
-		return nil, fmt.Errorf("tmdb_id or title required")
-	}
+	      FROM movies WHERE `+where+` LIMIT 1`, key).Scan(
+		&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year,
+		&m.Status, &m.Quality, &m.FilePath, &m.AddedAt,
+		&m.NzbURL, &m.NzbName, &m.DownloadProgress, &m.DownloadSize, &m.DownloadBytes,
+		&m.DownloadError, &m.DownloadSource, &m.DownloadStartedAt)
 	if err != nil {
 		return nil, err
 	}

@@ -95,7 +95,7 @@ func (c *Client) SetHeaders(h map[string]string) {
 type Release struct {
 	Title    string
 	GUID     string
-	Link     string // NZB download URL
+	Link     string `json:"-"` // NZB download URL, with the API key
 	Size     int64
 	PubDate  string
 	Category int

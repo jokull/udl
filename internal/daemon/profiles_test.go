@@ -29,7 +29,7 @@ func setProfile(t *testing.T, s *Service, season, episode int, profile string) S
 	t.Helper()
 	var reply SeriesProfileReply
 	if err := s.SeriesProfile(&SeriesProfileArgs{
-		TmdbID: 224377, Season: season, Episode: episode, Change: true, Profile: profile,
+		Series: MediaRef{TmdbID: 224377}, Season: season, Episode: episode, Change: true, Profile: profile,
 	}, &reply); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestBadProfileChangesAreRefused(t *testing.T) {
 		{Season: 1, Episode: 99, Profile: "4k"},
 		{Season: -5, Episode: anyNum, Profile: "4k"},
 	} {
-		args.TmdbID, args.Change = 224377, true
+		args.Series, args.Change = MediaRef{TmdbID: 224377}, true
 		if err := s.SeriesProfile(&args, &SeriesProfileReply{}); err == nil {
 			t.Errorf("%+v was accepted", args)
 		}

@@ -443,7 +443,7 @@ func (s *Scheduler) addRequestedMedia(r seerr.Request) bool {
 			return false
 		}
 		var reply AddMovieReply
-		if err := s.svc.AddMovie(&AddMovieArgs{TMDBID: tmdbID}, &reply); errors.Is(err, errMovieExcluded) {
+		if err := s.svc.AddMovie(&AddMovieArgs{TmdbID: TMDBID(tmdbID)}, &reply); errors.Is(err, errMovieExcluded) {
 			s.svc.log.Info("seerr: request is for an excluded movie, not adding", "tmdb_id", tmdbID)
 			return false
 		} else if err != nil {
@@ -462,7 +462,7 @@ func (s *Scheduler) addRequestedMedia(r seerr.Request) bool {
 			return false
 		}
 		var reply AddSeriesReply
-		if err := s.svc.AddSeries(&AddSeriesArgs{TMDBID: tmdbID}, &reply); err != nil {
+		if err := s.svc.AddSeries(&AddSeriesArgs{TmdbID: TMDBID(tmdbID)}, &reply); err != nil {
 			s.svc.log.Error("seerr: failed to add series", "tmdb_id", tmdbID, "error", err)
 			return false
 		}

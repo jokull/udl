@@ -87,7 +87,7 @@ func TestAddMovieNoTMDB(t *testing.T) {
 	client := startTestServer(t)
 
 	var reply AddMovieReply
-	err := client.Call("Service.AddMovie", &AddMovieArgs{TMDBID: 550}, &reply)
+	err := client.Call("Service.AddMovie", &AddMovieArgs{TmdbID: 550}, &reply)
 	if err == nil {
 		t.Fatal("Service.AddMovie: expected error when TMDB client is nil, got nil")
 	}

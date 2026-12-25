@@ -31,7 +31,7 @@ func TestOwnMovie(t *testing.T) {
 
 	// Owning it flips shadow -> wanted (no indexers in this service, so no grab).
 	var reply OwnMovieReply
-	if err := svc.OwnMovie(&OwnMovieArgs{TMDBID: 838240}, &reply); err != nil {
+	if err := svc.OwnMovie(&OwnMovieArgs{TmdbID: 838240}, &reply); err != nil {
 		t.Fatalf("OwnMovie: %v", err)
 	}
 	if reply.Status != "wanted" {
@@ -61,7 +61,7 @@ func TestOwnMovieNotTracked(t *testing.T) {
 	svc := &Service{cfg: cfg, db: db, log: log}
 
 	var reply OwnMovieReply
-	if err := svc.OwnMovie(&OwnMovieArgs{TMDBID: 42}, &reply); err == nil {
+	if err := svc.OwnMovie(&OwnMovieArgs{TmdbID: 42}, &reply); err == nil {
 		t.Fatal("expected error for untracked movie")
 	}
 }
@@ -86,7 +86,7 @@ func TestOwnMovieAlreadyDownloaded(t *testing.T) {
 	}
 
 	var reply OwnMovieReply
-	if err := svc.OwnMovie(&OwnMovieArgs{TMDBID: 838241}, &reply); err != nil {
+	if err := svc.OwnMovie(&OwnMovieArgs{TmdbID: 838241}, &reply); err != nil {
 		t.Fatalf("OwnMovie: %v", err)
 	}
 	if reply.Status != "downloaded" {

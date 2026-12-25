@@ -28,8 +28,24 @@ history:
 EVENT    QUALITY      SOURCE                        TIME
 grabbed  WEBDL-1080p  Queued.2004.1080p.WEB-DL-GRP  <time>
 
+$ udl movie info 104
+tmdb:104  Queued (2004)
+status:      queued
+imdb:        tt0000104   can-search: yes
+added:       <time>
+
+download:
+  nzb:       Queued.2004.1080p.WEB-DL-GRP
+  size:      5.0 GB
+  progress:  0%
+  source:    idx
+
+history:
+EVENT    QUALITY      SOURCE                        TIME
+grabbed  WEBDL-1080p  Queued.2004.1080p.WEB-DL-GRP  <time>
+
 $ udl movie info 999
-Error: MovieInfo: sql: no rows in result set
+Error: MovieInfo: no movie with TMDB ID 999
 [exit 1]
 
 $ udl movie releases 101
@@ -45,15 +61,15 @@ Error: GrabMovieRelease: no indexers configured
 [exit 1]
 
 $ udl movie grab 101 x
-Error: second argument must be a release number (use 'udl movie releases' to find it)
+Error: number: "x" is not a number
 [exit 1]
 
 $ udl movie add abc
-Error: TMDB ID must be a number (use 'udl movie search' to find it)
+Error: tmdb-id: a TMDB ID is a number (use 'udl movie search' or 'udl tv search' to find it)
 [exit 1]
 
 $ udl movie own abc
-Error: TMDB ID must be a number (use 'udl movie search' to find it)
+Error: tmdb-id: a TMDB ID is a number (use 'udl movie search' or 'udl tv search' to find it)
 [exit 1]
 
 $ udl movie delete Have
@@ -196,7 +212,7 @@ Error: GrabEpisodeRelease: no indexers configured
 [exit 1]
 
 $ udl tv grab 201 x -s 1 -e 1
-Error: second argument must be a release number (use 'udl tv releases' to find it)
+Error: number: "x" is not a number
 [exit 1]
 
 $ udl tv monitor 201
@@ -350,7 +366,6 @@ $ udl tv list
 no series
 
 $ udl tv refresh
-refreshing series from TMDB...
 Error: RefreshSeries: TMDB client not configured
 [exit 1]
 
@@ -383,27 +398,31 @@ episode:201:S01E02  Show S01E02    queued  0%        5.0 GB
 movie:105           Failed (2005)  failed  0%        5.0 GB  missing articles
 
 $ udl queue evict movie
-Error: invalid format "movie" — use movie:TMDB_ID or episode:TMDB_ID:S01E02
+Error: target: "movie" is not movie:TMDB_ID or episode:TMDB_ID:S01E02
 [exit 1]
 
 $ udl queue evict show:1
-Error: invalid category "show" — use movie or episode
+Error: target: "show:1" is not movie:TMDB_ID or episode:TMDB_ID:S01E02
 [exit 1]
 
 $ udl queue evict movie:x
-Error: invalid TMDB ID "x": strconv.Atoi: parsing "x": invalid syntax
+Error: target: "movie:x" is not movie:TMDB_ID or episode:TMDB_ID:S01E02
 [exit 1]
 
 $ udl queue evict episode:201
-Error: invalid episode format "episode:201" — use episode:TMDB_ID:S01E02
+Error: target: "episode:201" is not movie:TMDB_ID or episode:TMDB_ID:S01E02
 [exit 1]
 
 $ udl queue evict episode:201:x
-Error: invalid episode identifier "x" — expected S01E02 format
+Error: target: "episode:201:x" is not movie:TMDB_ID or episode:TMDB_ID:S01E02
 [exit 1]
 
 $ udl queue evict episode:201:S01E02
 evicted "Show S01E02" from queue
+
+$ udl queue retry episode:201:S00E01
+Error: RetryDownload: nothing to retry: it is downloaded
+[exit 1]
 
 $ udl queue retry
 retried 1 download(s)
@@ -412,10 +431,11 @@ $ udl queue retry movie:105
 retried 1 download(s)
 
 $ udl queue retry episode:201:S01E02
-retried 1 download(s)
+Error: RetryDownload: nothing to retry: it is queued
+[exit 1]
 
 $ udl queue retry nope
-Error: invalid format "nope" — use movie:TMDB_ID or episode:TMDB_ID:S01E02
+Error: target: "nope" is not movie:TMDB_ID or episode:TMDB_ID:S01E02
 [exit 1]
 
 $ udl queue clear --unmonitored
@@ -465,6 +485,11 @@ ID                  TITLE                         EVENT      QUALITY      SOURCE
 episode:201:S01E01  Show S01E01                   completed  WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
 episode:201:S01E01  Show.S01E01.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
 
+$ udl history --tmdb 201 -s 0 -e 1
+ID                  TITLE                         EVENT      QUALITY      SOURCE                        TIME
+episode:201:S00E01  Show S00E01                   completed  WEBDL-1080p  Show.S00E01.1080p.WEB-DL-GRP  <time>
+episode:201:S00E01  Show.S00E01.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S00E01.1080p.WEB-DL-GRP  <time>
+
 $ udl blocklist
 ID  MEDIA      RELEASE                       CLASS    UNTIL      REASON            TIME
 1   movie:105  Failed.2005.1080p.WEB-DL-GRP  content  permanent  missing articles  <time>
@@ -483,7 +508,7 @@ Error: give an id, or one of --media/--reason
 [exit 1]
 
 $ udl blocklist remove x
-Error: invalid blocklist ID "x": strconv.ParseInt: parsing "x": invalid syntax
+Error: id: "x" is not a number
 [exit 1]
 
 $ udl blocklist remove --media movie:105
@@ -619,6 +644,9 @@ $ udl search-trigger --tmdb 201 -s 9 -e 9
 Error: ForceSearch: episode S09E09 not found
 [exit 1]
 
+$ udl search-trigger 201 -s 0 -e 1
+triggered search for 1 item
+
 $ udl plex servers
 plex integration not configured (set plex.token in config or PLEX_TOKEN env var)
 
@@ -627,7 +655,7 @@ Error: PlexCheck: Plex integration not configured (set plex.token or PLEX_TOKEN)
 [exit 1]
 
 $ udl plex check x
-Error: TMDB ID must be a number (use 'udl movie search' or 'udl tv search' to find it)
+Error: tmdb-id: a TMDB ID is a number (use 'udl movie search' or 'udl tv search' to find it)
 [exit 1]
 
 $ udl plex cleanup
@@ -713,4 +741,315 @@ Seerr            false
 
 $ udl config check
 config OK
+
+$ udl movie list --json
+{
+  "movies": [
+    {
+      "id": 1,
+      "tmdb_id": 101,
+      "imdb_id": "tt0000101",
+      "title": "Wanted",
+      "year": 2001,
+      "original_language": "en",
+      "status": "wanted",
+      "added_at": "<time>"
+    },
+    {
+      "id": 2,
+      "tmdb_id": 102,
+      "imdb_id": "tt0000102",
+      "title": "Have",
+      "year": 2002,
+      "original_language": "is",
+      "status": "downloaded",
+      "quality": "WEBDL-1080p",
+      "file_path": "$HOME/movies/Have (2002)/Have (2002) [WEBDL-1080p].mkv",
+      "added_at": "<time>"
+    },
+    {
+      "id": 3,
+      "tmdb_id": 103,
+      "title": "No Imdb",
+      "year": 2003,
+      "status": "wanted",
+      "added_at": "<time>"
+    },
+    {
+      "id": 4,
+      "tmdb_id": 104,
+      "imdb_id": "tt0000104",
+      "title": "Queued",
+      "year": 2004,
+      "original_language": "en",
+      "status": "queued",
+      "added_at": "<time>"
+    },
+    {
+      "id": 5,
+      "tmdb_id": 105,
+      "imdb_id": "tt0000105",
+      "title": "Failed",
+      "year": 2005,
+      "original_language": "en",
+      "status": "failed",
+      "added_at": "<time>",
+      "download_error": "missing articles"
+    }
+  ]
+}
+
+$ udl movie info 104 --json
+{
+  "tmdb_id": 104,
+  "title": "Queued",
+  "year": 2004,
+  "status": "queued",
+  "quality": "",
+  "file_path": "",
+  "imdb_id": "tt0000104",
+  "can_search": true,
+  "added_at": "<time>",
+  "nzb_name": "Queued.2004.1080p.WEB-DL-GRP",
+  "progress": 0,
+  "size_bytes": 5368709120,
+  "error": "",
+  "source": "idx",
+  "started_at": "",
+  "history": [
+    {
+      "id": 3,
+      "media_type": "movie",
+      "media_id": 4,
+      "title": "Queued.2004.1080p.WEB-DL-GRP",
+      "event": "grabbed",
+      "source": "Queued.2004.1080p.WEB-DL-GRP",
+      "quality": "WEBDL-1080p",
+      "created_at": "<time>",
+      "tmdb_id": 104,
+      "series_id": 0,
+      "season": 0,
+      "episode_num": 0
+    }
+  ],
+  "blocklist": [],
+  "shadows": []
+}
+
+$ udl tv list --json
+{
+  "series": [
+    {
+      "id": 1,
+      "tmdb_id": 201,
+      "tvdb_id": 301,
+      "imdb_id": "tt0000201",
+      "title": "Show",
+      "year": 2010,
+      "original_language": "en",
+      "status": "monitored",
+      "added_at": "<time>",
+      "episodes": 4,
+      "wanted": 1,
+      "have": 2
+    }
+  ]
+}
+
+$ udl queue --json
+{
+  "items": [
+    {
+      "media_id": 4,
+      "tmdb_id": 104,
+      "series_id": 0,
+      "category": "movie",
+      "title": "Queued (2004)",
+      "season": 0,
+      "episode_num": 0,
+      "status": "queued",
+      "nzb_name": "Queued.2004.1080p.WEB-DL-GRP",
+      "progress": 0,
+      "size_bytes": 5368709120,
+      "downloaded_bytes": 0,
+      "source": "idx",
+      "added_at": "<time>",
+      "retry_count": 0,
+      "waiting": false
+    },
+    {
+      "media_id": 3,
+      "tmdb_id": 201,
+      "series_id": 1,
+      "category": "episode",
+      "title": "Show S01E02",
+      "season": 1,
+      "episode_num": 2,
+      "status": "queued",
+      "nzb_name": "Show.S01E02.1080p.WEB-DL-GRP",
+      "progress": 0,
+      "size_bytes": 5368709120,
+      "downloaded_bytes": 0,
+      "source": "idx",
+      "added_at": "<time>",
+      "retry_count": 0,
+      "waiting": false
+    },
+    {
+      "media_id": 5,
+      "tmdb_id": 105,
+      "series_id": 0,
+      "category": "movie",
+      "title": "Failed (2005)",
+      "season": 0,
+      "episode_num": 0,
+      "status": "failed",
+      "nzb_name": "Failed.2005.1080p.WEB-DL-GRP",
+      "progress": 0,
+      "size_bytes": 5368709120,
+      "downloaded_bytes": 0,
+      "error_msg": "missing articles",
+      "source": "idx",
+      "started_at": "<time>",
+      "added_at": "<time>",
+      "retry_count": 0,
+      "waiting": false
+    }
+  ]
+}
+
+$ udl history --limit 2 --json
+{
+  "events": [
+    {
+      "id": 10,
+      "media_type": "episode",
+      "media_id": 3,
+      "title": "Show.S01E02.1080p.WEB-DL-GRP",
+      "event": "grabbed",
+      "source": "Show.S01E02.1080p.WEB-DL-GRP",
+      "quality": "WEBDL-1080p",
+      "created_at": "<time>",
+      "tmdb_id": 201,
+      "series_id": 1,
+      "season": 1,
+      "episode_num": 2
+    },
+    {
+      "id": 9,
+      "media_type": "episode",
+      "media_id": 2,
+      "title": "Show S01E01",
+      "event": "completed",
+      "source": "Show.S01E01.1080p.WEB-DL-GRP",
+      "quality": "WEBDL-1080p",
+      "created_at": "<time>",
+      "tmdb_id": 201,
+      "series_id": 1,
+      "season": 1,
+      "episode_num": 1
+    }
+  ]
+}
+
+$ udl blocklist --json
+{
+  "entries": [
+    {
+      "id": 1,
+      "media_type": "movie",
+      "media_id": 5,
+      "release_title": "Failed.2005.1080p.WEB-DL-GRP",
+      "reason": "missing articles",
+      "created_at": "<time>",
+      "failure_class": "content",
+      "active": true,
+      "tmdb_id": 105,
+      "season": 0,
+      "episode_num": 0
+    }
+  ],
+  "active": 1,
+  "lapsed": 0
+}
+
+$ udl library verify --json
+{
+  "findings": [
+    {
+      "file_path": "$HOME/movies/Have (2002)/Have (2002) [WEBDL-1080p].mkv",
+      "expected_path": "$HOME/movies/Have (2002)/Have.2002.WEBDL-1080p.mkv",
+      "finding": "misnamed",
+      "media_type": "movie",
+      "title": "Have (2002)",
+      "folder": "Have (2002)",
+      "size": 3145728,
+      "renamed": false,
+      "deleted": false
+    },
+    {
+      "file_path": "$HOME/movies/Stray (1999)/Stray (1999).mkv",
+      "expected_path": "",
+      "finding": "orphan",
+      "media_type": "movie",
+      "title": "",
+      "folder": "Stray (1999)",
+      "size": 1048576,
+      "renamed": false,
+      "deleted": false
+    },
+    {
+      "file_path": "$HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv",
+      "expected_path": "$HOME/tv/Show (2010)/Season 00/Show.S00E01.Special.WEBDL-1080p.mkv",
+      "finding": "misnamed",
+      "media_type": "episode",
+      "title": "Show S00E01",
+      "folder": "Show (2010)",
+      "size": 3145728,
+      "renamed": false,
+      "deleted": false
+    },
+    {
+      "file_path": "$HOME/tv/Show (2010)/Season 01/Show - S01E01 - Pilot [WEBDL-1080p].mkv",
+      "expected_path": "$HOME/tv/Show (2010)/Season 01/Show.S01E01.Pilot.WEBDL-1080p.mkv",
+      "finding": "misnamed",
+      "media_type": "episode",
+      "title": "Show S01E01",
+      "folder": "Show (2010)",
+      "size": 3145728,
+      "renamed": false,
+      "deleted": false
+    }
+  ],
+  "orphans": 1,
+  "misnamed": 3,
+  "missing": 0,
+  "claimed": 0
+}
+[exit 1]
+
+$ udl tv delete 201 --json
+{
+  "items": [
+    {
+      "series_title": "Show",
+      "season": 0,
+      "episode": 1,
+      "ep_title": "Special",
+      "file_path": "$HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv",
+      "size_bytes": 3145728,
+      "deleted": false
+    },
+    {
+      "series_title": "Show",
+      "season": 1,
+      "episode": 1,
+      "ep_title": "Pilot",
+      "file_path": "$HOME/tv/Show (2010)/Season 01/Show - S01E01 - Pilot [WEBDL-1080p].mkv",
+      "size_bytes": 3145728,
+      "deleted": false
+    }
+  ],
+  "total_bytes": 6291456
+}
 

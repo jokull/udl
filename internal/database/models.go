@@ -20,11 +20,11 @@ type Movie struct {
 	FilePath         sql.NullString
 	AddedAt          sql.NullString
 	// Download fields (populated when status is queued/downloading/post_processing/failed).
-	NzbURL            sql.NullString
+	NzbURL            sql.NullString `json:"-"` // carries the indexer API key
 	NzbName           sql.NullString
-	DownloadProgress  float64
+	DownloadProgress  float64 `json:",omitzero"` // not every query loads it
 	DownloadSize      sql.NullInt64
-	DownloadBytes     int64
+	DownloadBytes     int64 `json:",omitzero"`
 	DownloadError     sql.NullString
 	DownloadSource    sql.NullString
 	DownloadStartedAt sql.NullString
@@ -68,11 +68,11 @@ type Episode struct {
 	FilePath       sql.NullString
 	LastSearchedAt sql.NullString
 	// Download fields (populated when status is queued/downloading/post_processing/failed).
-	NzbURL            sql.NullString
+	NzbURL            sql.NullString `json:"-"` // carries the indexer API key
 	NzbName           sql.NullString
-	DownloadProgress  float64
+	DownloadProgress  float64 `json:",omitzero"` // not every query loads it
 	DownloadSize      sql.NullInt64
-	DownloadBytes     int64
+	DownloadBytes     int64 `json:",omitzero"`
 	DownloadError     sql.NullString
 	DownloadSource    sql.NullString
 	DownloadStartedAt sql.NullString
@@ -93,7 +93,7 @@ type QueueItem struct {
 	Season          int    // episode season (0 for movies)
 	EpisodeNum      int    // episode number (0 for movies)
 	Status          string
-	NzbURL          sql.NullString
+	NzbURL          sql.NullString `json:"-"` // carries the indexer API key
 	NzbName         sql.NullString
 	Progress        float64
 	SizeBytes       sql.NullInt64

@@ -11,8 +11,7 @@ import (
 
 // SeriesProfileArgs shows or changes a series' quality profile overrides.
 type SeriesProfileArgs struct {
-	TmdbID  int
-	Title   string
+	Series  MediaRef
 	Season  int // database.AnyNumber for the whole series
 	Episode int // database.AnyNumber for the whole season
 	Change  bool
@@ -29,7 +28,7 @@ type SeriesProfileReply struct {
 
 // SeriesProfile shows, sets or removes a quality profile override.
 func (s *Service) SeriesProfile(args *SeriesProfileArgs, reply *SeriesProfileReply) error {
-	series, err := s.resolveSeries(args.TmdbID, args.Title)
+	series, err := s.resolveSeries(args.Series)
 	if err != nil {
 		return fmt.Errorf("SeriesProfile: %w", err)
 	}

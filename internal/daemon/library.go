@@ -24,8 +24,8 @@ import (
 
 // LibraryImportArgs contains arguments for the LibraryImport RPC method.
 type LibraryImportArgs struct {
-	Dir     string
-	Execute bool // false = dry-run
+	Dir     string `arg:"dir" doc:"Folder to import from"`
+	Execute bool   `doc:"Import the files; without it nothing changes"`
 }
 
 // ImportAction describes what will happen (or happened) for a single file.
@@ -56,10 +56,10 @@ type LibraryImportReply struct {
 
 // LibraryCleanupArgs contains arguments for the LibraryCleanup RPC method.
 type LibraryCleanupArgs struct {
-	Rename  bool
-	Delete  bool // delete orphan files (requires Execute)
-	Execute bool
-	Confirm int // how many orphans Delete may remove, once there are many
+	Rename  bool // Fix the names of misnamed files
+	Delete  bool // Delete files UDL does not track
+	Execute bool // Do it; without it nothing changes
+	Confirm int  // How many untracked files may be deleted, needed for more than 10
 }
 
 // CleanupFinding describes the state of a single file in the library.
@@ -904,7 +904,7 @@ func removeEmptyDirs(root string) int {
 
 // PruneIncompleteArgs contains arguments for the LibraryPruneIncomplete RPC method.
 type PruneIncompleteArgs struct {
-	Execute bool
+	Execute bool `doc:"Remove the folders; without it nothing changes"`
 }
 
 // PruneIncompleteFinding describes a single orphan incomplete directory.
@@ -1043,7 +1043,7 @@ func dirSize(path string) int64 {
 
 // LibraryVerifyArgs contains arguments for the LibraryVerify RPC method.
 type LibraryVerifyArgs struct {
-	Fix bool // attempt to claim orphan files by matching against wanted/failed media
+	Fix bool // Claim untracked files that match something wanted or failed
 }
 
 // LibraryVerifyReply contains the reply for the LibraryVerify RPC method.

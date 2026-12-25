@@ -164,7 +164,7 @@ func TestDeleteNeverTakesTheLibrary(t *testing.T) {
 	if err := svc.ensureLibraryPath(filepath.Join(root, "Other (2020)")); err != nil {
 		t.Errorf("a title's folder was refused: %v", err)
 	}
-	_ = svc.RemoveMovie(&RemoveMovieArgs{TmdbID: 7}, &RemoveMovieReply{})
+	_ = svc.RemoveMovie(&RemoveMovieArgs{Movie: MediaRef{TmdbID: 7}}, &RemoveMovieReply{})
 	if !exists(filepath.Join(root, "Other (2020)", "other.mkv")) {
 		t.Fatal("removing one film deleted another")
 	}

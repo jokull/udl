@@ -53,8 +53,8 @@ type Server struct {
 // MediaMatch describes a media item found on a friend's server.
 type MediaMatch struct {
 	ServerName  string
-	ServerURI   string // needed for download URL construction
-	AccessToken string // server-specific access token
+	ServerURI   string `json:"-"` // needed for download URL construction
+	AccessToken string `json:"-"` // server-specific access token
 	RatingKey   string // Plex metadata ID for fetching download info
 	Title       string
 	Year        int
