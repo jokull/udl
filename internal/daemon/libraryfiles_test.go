@@ -14,7 +14,7 @@ func TestLibraryFilesCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	add := func(tmdb int, title, path string, size int64) {
-		id, err := db.AddMovie(tmdb, "", title, 2024, "", "")
+		id, err := db.AddMovie(tmdb, "", title, 2024, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +73,7 @@ func TestLibraryFilesCheck(t *testing.T) {
 // downloading the episode a second time.
 func TestCleanupRelinksFile(t *testing.T) {
 	svc, db := testService(t)
-	sid, err := db.AddSeries(1, 2, "", "LOL: Show", 2025, "", "")
+	sid, err := db.AddSeries(1, 2, "", "LOL: Show", 2025, "")
 	if err != nil {
 		t.Fatal(err)
 	}

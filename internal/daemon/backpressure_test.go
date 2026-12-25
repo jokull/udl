@@ -12,7 +12,7 @@ func TestForceSearchAll_BatchGate(t *testing.T) {
 	svc, db := testService(t)
 
 	// Ensure there is at least one wanted item so non-busy calls report >0.
-	if _, err := db.AddMovie(101, "tt0000101", "Gate Test Movie", 2024, "", ""); err != nil {
+	if _, err := db.AddMovie(101, "tt0000101", "Gate Test Movie", 2024, ""); err != nil {
 		t.Fatalf("AddMovie: %v", err)
 	}
 
@@ -121,7 +121,7 @@ func TestSearchEpisodesBounded_RespectsWorkerLimit(t *testing.T) {
 func TestForceSearchSeries_UsesBoundedFanout(t *testing.T) {
 	svc, db := testService(t)
 
-	seriesID, err := db.AddSeries(9090, 19090, "tt9090909", "Fanout Series", 2023, "", "")
+	seriesID, err := db.AddSeries(9090, 19090, "tt9090909", "Fanout Series", 2023, "")
 	if err != nil {
 		t.Fatalf("AddSeries: %v", err)
 	}

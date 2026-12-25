@@ -21,7 +21,7 @@ func TestOwnMovie(t *testing.T) {
 	svc := &Service{cfg: cfg, db: db, log: log}
 
 	// Seed a shadow-status movie (as AddMovie would after a coverage hit).
-	id, err := db.AddMovie(838240, "tt0000001", "Dog", 2022, "en", "")
+	id, err := db.AddMovie(838240, "tt0000001", "Dog", 2022, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestOwnMovieAlreadyDownloaded(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	svc := &Service{cfg: cfg, db: db, log: log}
 
-	id, err := db.AddMovie(838241, "tt0000002", "Dog II", 2024, "en", "")
+	id, err := db.AddMovie(838241, "tt0000002", "Dog II", 2024, "en")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@ func TestFailedImportKeepsTheDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	id, err := db.AddMovie(1, "tt1", "Some Movie", 2024, "", "")
+	id, err := db.AddMovie(1, "tt1", "Some Movie", 2024, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestGetEpisodeLoadsTvdbID(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	sid, err := db.AddSeries(10, 4242, "tt10", "Show", 2024, "", "")
+	sid, err := db.AddSeries(10, 4242, "tt10", "Show", 2024, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestUnpackingGivesUpEventually(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	id, err := db.AddMovie(1, "", "Some Movie", 2024, "", "")
+	id, err := db.AddMovie(1, "", "Some Movie", 2024, "")
 	if err != nil {
 		t.Fatal(err)
 	}

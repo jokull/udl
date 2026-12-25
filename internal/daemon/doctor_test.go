@@ -12,7 +12,7 @@ import (
 func TestDoctorReportsParkedItemsWithAHint(t *testing.T) {
 	svc, db := testService(t)
 
-	id, err := db.AddMovie(9001, "tt9001", "Parked", 2024, "", "")
+	id, err := db.AddMovie(9001, "tt9001", "Parked", 2024, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestDoctorReportsParkedItemsWithAHint(t *testing.T) {
 func TestDoctorReportsReclaimablePartials(t *testing.T) {
 	svc, db := testService(t)
 
-	id, err := db.AddMovie(9002, "tt9002", "Done Movie", 2024, "", "")
+	id, err := db.AddMovie(9002, "tt9002", "Done Movie", 2024, "")
 	if err != nil {
 		t.Fatal(err)
 	}

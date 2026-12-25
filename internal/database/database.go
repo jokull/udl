@@ -249,16 +249,6 @@ CREATE TABLE IF NOT EXISTS server_attempts (
 		}
 	}
 
-	// Add poster_path column to movies and series (idempotent).
-	_, err = db.Exec(`ALTER TABLE movies ADD COLUMN poster_path TEXT`)
-	if err != nil && !isAlterDuplicate(err) {
-		return fmt.Errorf("add movies poster_path column: %w", err)
-	}
-	_, err = db.Exec(`ALTER TABLE series ADD COLUMN poster_path TEXT`)
-	if err != nil && !isAlterDuplicate(err) {
-		return fmt.Errorf("add series poster_path column: %w", err)
-	}
-
 	return nil
 }
 
@@ -353,10 +343,10 @@ func isAlterDuplicate(err error) bool {
 // ---------------------------------------------------------------------------
 
 // AddMovie inserts a new movie with status 'wanted' and returns the new row ID.
-func (db *DB) AddMovie(tmdbID int, imdbID, title string, year int, originalLanguage, posterPath string) (int64, error) {
+func (db *DB) AddMovie(tmdbID int, imdbID, title string, year int, originalLanguage string) (int64, error) {
 	res, err := db.Exec(
-		`INSERT INTO movies (tmdb_id, imdb_id, title, year, original_language, poster_path) VALUES (?, ?, ?, ?, ?, ?)`,
-		tmdbID, nullString(imdbID), title, year, nullString(originalLanguage), nullString(posterPath),
+		`INSERT INTO movies (tmdb_id, imdb_id, title, year, original_language) VALUES (?, ?, ?, ?, ?)`,
+		tmdbID, nullString(imdbID), title, year, nullString(originalLanguage),
 	)
 	if err != nil {
 		return 0, err
@@ -367,7 +357,7 @@ func (db *DB) AddMovie(tmdbID int, imdbID, title string, year int, originalLangu
 // ListMovies returns all movies ordered by added_at descending.
 func (db *DB) ListMovies() ([]Movie, error) {
 	rows, err := db.Query(
-		`SELECT id, tmdb_id, imdb_id, title, year, original_language, poster_path, status, quality, file_path, added_at, download_error
+		`SELECT id, tmdb_id, imdb_id, title, year, original_language, status, quality, file_path, added_at, download_error
 		 FROM movies ORDER BY added_at DESC`,
 	)
 	if err != nil {
@@ -378,7 +368,7 @@ func (db *DB) ListMovies() ([]Movie, error) {
 	var movies []Movie
 	for rows.Next() {
 		var m Movie
-		if err := rows.Scan(&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year, &m.OriginalLanguage, &m.PosterPath,
+		if err := rows.Scan(&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year, &m.OriginalLanguage,
 			&m.Status, &m.Quality, &m.FilePath, &m.AddedAt, &m.DownloadError); err != nil {
 			return nil, err
 		}
@@ -390,7 +380,7 @@ func (db *DB) ListMovies() ([]Movie, error) {
 // WantedMovies returns movies with status='wanted'.
 func (db *DB) WantedMovies() ([]Movie, error) {
 	rows, err := db.Query(
-		`SELECT id, tmdb_id, imdb_id, title, year, original_language, poster_path, status, quality, file_path, added_at
+		`SELECT id, tmdb_id, imdb_id, title, year, original_language, status, quality, file_path, added_at
 		 FROM movies WHERE status = 'wanted' ORDER BY added_at DESC`,
 	)
 	if err != nil {
@@ -401,7 +391,7 @@ func (db *DB) WantedMovies() ([]Movie, error) {
 	var movies []Movie
 	for rows.Next() {
 		var m Movie
-		if err := rows.Scan(&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year, &m.OriginalLanguage, &m.PosterPath,
+		if err := rows.Scan(&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year, &m.OriginalLanguage,
 			&m.Status, &m.Quality, &m.FilePath, &m.AddedAt); err != nil {
 			return nil, err
 		}
@@ -428,10 +418,10 @@ func tableFor(category string) string {
 // ---------------------------------------------------------------------------
 
 // AddSeries inserts a new series with status 'monitored' and returns the new row ID.
-func (db *DB) AddSeries(tmdbID, tvdbID int, imdbID, title string, year int, originalLanguage, posterPath string) (int64, error) {
+func (db *DB) AddSeries(tmdbID, tvdbID int, imdbID, title string, year int, originalLanguage string) (int64, error) {
 	res, err := db.Exec(
-		`INSERT INTO series (tmdb_id, tvdb_id, imdb_id, title, year, original_language, poster_path) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		tmdbID, nullInt(tvdbID), nullString(imdbID), title, year, nullString(originalLanguage), nullString(posterPath),
+		`INSERT INTO series (tmdb_id, tvdb_id, imdb_id, title, year, original_language) VALUES (?, ?, ?, ?, ?, ?)`,
+		tmdbID, nullInt(tvdbID), nullString(imdbID), title, year, nullString(originalLanguage),
 	)
 	if err != nil {
 		return 0, err
@@ -442,7 +432,7 @@ func (db *DB) AddSeries(tmdbID, tvdbID int, imdbID, title string, year int, orig
 // ListSeries returns all series ordered by added_at descending.
 func (db *DB) ListSeries() ([]Series, error) {
 	rows, err := db.Query(
-		`SELECT id, tmdb_id, tvdb_id, imdb_id, title, year, original_language, poster_path, status, added_at, last_refreshed_at
+		`SELECT id, tmdb_id, tvdb_id, imdb_id, title, year, original_language, status, added_at, last_refreshed_at
 		 FROM series ORDER BY added_at DESC`,
 	)
 	if err != nil {
@@ -453,7 +443,7 @@ func (db *DB) ListSeries() ([]Series, error) {
 	var list []Series
 	for rows.Next() {
 		var s Series
-		if err := rows.Scan(&s.ID, &s.TmdbID, &s.TvdbID, &s.ImdbID, &s.Title, &s.Year, &s.OriginalLanguage, &s.PosterPath,
+		if err := rows.Scan(&s.ID, &s.TmdbID, &s.TvdbID, &s.ImdbID, &s.Title, &s.Year, &s.OriginalLanguage,
 			&s.Status, &s.AddedAt, &s.LastRefreshedAt); err != nil {
 			return nil, err
 		}
@@ -783,9 +773,9 @@ func (db *DB) WithTx(fn func(tx *sql.Tx) error) error {
 func (db *DB) GetMovie(id int64) (*Movie, error) {
 	var m Movie
 	err := db.QueryRow(
-		`SELECT id, tmdb_id, imdb_id, title, year, poster_path, status, quality, file_path, added_at
+		`SELECT id, tmdb_id, imdb_id, title, year, status, quality, file_path, added_at
 		 FROM movies WHERE id = ?`, id,
-	).Scan(&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year, &m.PosterPath,
+	).Scan(&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year,
 		&m.Status, &m.Quality, &m.FilePath, &m.AddedAt)
 	if err != nil {
 		return nil, err
@@ -815,62 +805,14 @@ func (db *DB) GetEpisode(id int64) (*Episode, error) {
 func (db *DB) GetSeries(id int64) (*Series, error) {
 	var s Series
 	err := db.QueryRow(
-		`SELECT id, tmdb_id, tvdb_id, imdb_id, title, year, poster_path, status, added_at, last_refreshed_at
+		`SELECT id, tmdb_id, tvdb_id, imdb_id, title, year, status, added_at, last_refreshed_at
 		 FROM series WHERE id = ?`, id,
-	).Scan(&s.ID, &s.TmdbID, &s.TvdbID, &s.ImdbID, &s.Title, &s.Year, &s.PosterPath,
+	).Scan(&s.ID, &s.TmdbID, &s.TvdbID, &s.ImdbID, &s.Title, &s.Year,
 		&s.Status, &s.AddedAt, &s.LastRefreshedAt)
 	if err != nil {
 		return nil, err
 	}
 	return &s, nil
-}
-
-// MoviesWithoutPoster returns movies that have no poster_path set.
-func (db *DB) MoviesWithoutPoster() ([]Movie, error) {
-	rows, err := db.Query(`SELECT id, tmdb_id FROM movies WHERE poster_path IS NULL`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []Movie
-	for rows.Next() {
-		var m Movie
-		if err := rows.Scan(&m.ID, &m.TmdbID); err != nil {
-			return nil, err
-		}
-		list = append(list, m)
-	}
-	return list, rows.Err()
-}
-
-// SeriesWithoutPoster returns series that have no poster_path set.
-func (db *DB) SeriesWithoutPoster() ([]Series, error) {
-	rows, err := db.Query(`SELECT id, tmdb_id FROM series WHERE poster_path IS NULL`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []Series
-	for rows.Next() {
-		var s Series
-		if err := rows.Scan(&s.ID, &s.TmdbID); err != nil {
-			return nil, err
-		}
-		list = append(list, s)
-	}
-	return list, rows.Err()
-}
-
-// UpdateMoviePoster sets the poster_path for a movie.
-func (db *DB) UpdateMoviePoster(id int64, posterPath string) error {
-	_, err := db.Exec(`UPDATE movies SET poster_path = ? WHERE id = ?`, posterPath, id)
-	return err
-}
-
-// UpdateSeriesPoster sets the poster_path for a series.
-func (db *DB) UpdateSeriesPoster(id int64, posterPath string) error {
-	_, err := db.Exec(`UPDATE series SET poster_path = ? WHERE id = ?`, posterPath, id)
-	return err
 }
 
 // ---------------------------------------------------------------------------

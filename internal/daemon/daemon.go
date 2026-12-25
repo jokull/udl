@@ -31,7 +31,6 @@ import (
 	"github.com/jokull/udl/internal/shadow"
 	"github.com/jokull/udl/internal/tmdb"
 	"github.com/jokull/udl/internal/tvmaze"
-	"github.com/jokull/udl/internal/web"
 )
 
 // Service is the RPC service exposed by the daemon.
@@ -309,7 +308,6 @@ type ConfigShowReply struct {
 	IncompletePath string
 	PlexEnabled    bool
 	SeerrEnabled   bool
-	WebPort        int
 }
 
 // SeriesWithCounts wraps a Series with episode count summaries.
@@ -404,10 +402,8 @@ type MonitorSeasonReply struct {
 // Specify Category + identifier to retry a single item, or leave both empty to retry all failed.
 // For movies: TmdbID identifies the movie.
 // For episodes via CLI: TmdbID (series) + Season + Episode identify the episode.
-// For episodes via web UI: MediaID (DB episode ID) is used directly.
 type RetryDownloadArgs struct {
 	Category string // "movie" or "episode"
-	MediaID  int64  // DB episode ID (web UI path)
 	TmdbID   int    // TMDB ID (movie tmdb_id, or series tmdb_id for episodes)
 	Season   int    // episode season (used with TmdbID for episode resolution)
 	Episode  int    // episode number (used with TmdbID for episode resolution)
@@ -706,7 +702,7 @@ func (s *Service) AddMovie(args *AddMovieArgs, reply *AddMovieReply) error {
 		return fmt.Errorf("AddMovie: %w", err)
 	}
 
-	id, err := s.db.AddMovie(movie.TMDBID, movie.IMDBID, movie.Title, movie.Year, movie.OriginalLanguage, movie.PosterPath)
+	id, err := s.db.AddMovie(movie.TMDBID, movie.IMDBID, movie.Title, movie.Year, movie.OriginalLanguage)
 	if err != nil {
 		// Check if it already exists.
 		existing, findErr := s.db.FindMovieByTmdbID(movie.TMDBID)
@@ -1174,7 +1170,7 @@ func (s *Service) AddSeries(args *AddSeriesArgs, reply *AddSeriesReply) error {
 		return fmt.Errorf("AddSeries: %w", err)
 	}
 
-	id, err := s.db.AddSeries(series.TMDBID, series.TVDBID, series.IMDBID, series.Title, series.Year, series.OriginalLanguage, series.PosterPath)
+	id, err := s.db.AddSeries(series.TMDBID, series.TVDBID, series.IMDBID, series.Title, series.Year, series.OriginalLanguage)
 	if err != nil {
 		existing, findErr := s.db.FindSeriesByTmdbID(series.TMDBID)
 		if findErr != nil || existing == nil {
@@ -1398,7 +1394,6 @@ func (s *Service) ConfigShow(args *Empty, reply *ConfigShowReply) error {
 	reply.IncompletePath = s.cfg.Paths.Incomplete
 	reply.PlexEnabled = s.cfg.Plex.Token != ""
 	reply.SeerrEnabled = s.cfg.Seerr.URL != "" && s.cfg.Seerr.APIKey != ""
-	reply.WebPort = s.cfg.Web.Port
 	return nil
 }
 
@@ -1628,18 +1623,6 @@ func (s *Service) RetryDownload(args *RetryDownloadArgs, reply *RetryDownloadRep
 		}
 		if len(s.indexers) > 0 {
 			s.retryMedia("episode", ep.ID)
-		}
-		reply.Count = 1
-	} else if args.Category != "" && args.MediaID > 0 {
-		// Single retry by DB media ID (web UI path).
-		if err := s.db.ResetMediaForRetry(args.Category, args.MediaID); err != nil {
-			return fmt.Errorf("RetryDownload: %w", err)
-		}
-		if err := s.db.ResetGrabCounter(args.Category, args.MediaID); err != nil {
-			s.log.Error("RetryDownload: reset grab counter failed", "category", args.Category, "media_id", args.MediaID, "error", err)
-		}
-		if len(s.indexers) > 0 {
-			s.retryMedia(args.Category, args.MediaID)
 		}
 		reply.Count = 1
 	} else {
@@ -2854,459 +2837,6 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 	}
 	go server.Accept(ln)
 
-	// Start web server if configured.
-	var webServer *web.Server
-	if cfg.Web.Port > 0 {
-		retryFn := func(category string, mediaID int64) error {
-			var reply RetryDownloadReply
-			return svc.RetryDownload(&RetryDownloadArgs{Category: category, MediaID: mediaID}, &reply)
-		}
-		pauseFn := func(pause bool) {
-			if pause {
-				dl.Pause()
-			} else {
-				dl.Resume()
-			}
-		}
-		isPausedFn := func() bool { return dl.IsPaused() }
-		evictFn := func(category string, mediaID int64) error {
-			if category == "movie" {
-				if movie, err := db.GetMovie(mediaID); err == nil && movie.FilePath.Valid && movie.FilePath.String != "" {
-					movieDir := filepath.Dir(movie.FilePath.String)
-					if err := svc.ensureLibraryPath(movieDir); err != nil {
-						log.Warn("evict: refusing unsafe delete", "path", movieDir, "error", err)
-					} else if err := os.RemoveAll(movieDir); err != nil {
-						log.Warn("evict: failed to delete movie folder", "path", movieDir, "error", err)
-					} else {
-						log.Info("evict: deleted movie folder", "path", movieDir)
-					}
-				}
-			}
-			return db.EvictFromQueue(category, mediaID)
-		}
-		searchFn := func(category string, mediaID int64) error {
-			go svc.retryMedia(category, mediaID)
-			return nil
-		}
-		searchAllFn := func() {
-			go func() {
-				_ = svc.SearchWantedMovies()
-				_ = db.ClearWantedEpisodeSearchTimers()
-			}()
-		}
-		// TMDB search callback: search both movies and TV, merge results.
-		tmdbSearchFn := func(query string) ([]web.TMDBResult, error) {
-			var results []web.TMDBResult
-			// Search movies
-			var movieReply TMDBSearchMovieReply
-			if err := svc.TMDBSearchMovie(&TMDBSearchMovieArgs{Query: query}, &movieReply); err == nil {
-				for _, m := range movieReply.Results {
-					exists := false
-					if existing, _ := db.FindMovieByTmdbID(m.TMDBID); existing != nil {
-						exists = true
-					}
-					results = append(results, web.TMDBResult{
-						TMDBID: m.TMDBID, Title: m.Title, Year: m.Year,
-						Category: "movie", Exists: exists,
-					})
-				}
-			}
-			// Search TV
-			var tvReply TMDBSearchSeriesReply
-			if err := svc.TMDBSearchSeries(&TMDBSearchSeriesArgs{Query: query}, &tvReply); err == nil {
-				for _, s := range tvReply.Results {
-					exists := false
-					if existing, _ := db.FindSeriesByTmdbID(s.TMDBID); existing != nil {
-						exists = true
-					}
-					results = append(results, web.TMDBResult{
-						TMDBID: s.TMDBID, Title: s.Title, Year: s.Year,
-						Category: "tv", Exists: exists,
-					})
-				}
-			}
-			return results, nil
-		}
-
-		// Add media callback.
-		addMediaFn := func(category string, tmdbID int) (string, error) {
-			if category == "movie" {
-				var reply AddMovieReply
-				if err := svc.AddMovie(&AddMovieArgs{TMDBID: tmdbID}, &reply); err != nil {
-					return "", err
-				}
-				if reply.AlreadyExists {
-					return "already exists", nil
-				}
-				if reply.Grabbed {
-					return "added, searching...", nil
-				}
-				return "added", nil
-			}
-			var reply AddSeriesReply
-			if err := svc.AddSeries(&AddSeriesArgs{TMDBID: tmdbID}, &reply); err != nil {
-				return "", err
-			}
-			if reply.AlreadyExists {
-				return "already exists", nil
-			}
-			return fmt.Sprintf("added (%d episodes)", reply.EpisodeCount), nil
-		}
-
-		// Search releases callback.
-		searchReleasesFn := func(category string, mediaID int64) ([]web.ReleaseRow, string, int, string, *web.PlexHit, error) {
-			var releases []ScoredRelease
-			var existingQuality string
-			var title string
-			var year int
-
-			if category == "movie" {
-				movie, err := db.GetMovie(mediaID)
-				if err != nil {
-					return nil, "", 0, "", nil, err
-				}
-				title = movie.Title
-				year = movie.Year
-				var reply SearchMovieReply
-				if err := svc.SearchMovie(&SearchMovieArgs{TmdbID: movie.TmdbID}, &reply); err != nil {
-					return nil, title, year, "", nil, err
-				}
-				releases = reply.Results
-				existingQuality = reply.ExistingQuality
-			} else {
-				ep, err := db.GetEpisode(mediaID)
-				if err != nil {
-					return nil, "", 0, "", nil, err
-				}
-				series, err := db.GetSeries(ep.SeriesID)
-				if err != nil {
-					return nil, "", 0, "", nil, err
-				}
-				title = fmt.Sprintf("%s S%02dE%02d", series.Title, ep.Season, ep.Episode)
-				year = series.Year
-				var reply SearchEpisodeReply
-				if err := svc.SearchEpisode(&SearchEpisodeArgs{
-					TmdbID: series.TmdbID, Season: ep.Season, Episode: ep.Episode,
-				}, &reply); err != nil {
-					return nil, title, year, "", nil, err
-				}
-				releases = reply.Results
-				existingQuality = reply.ExistingQuality
-			}
-
-			// Convert to web rows
-			rows := make([]web.ReleaseRow, len(releases))
-			for i, sr := range releases {
-				rows[i] = web.ReleaseRow{
-					Index:           i + 1, // 1-based for display
-					Title:           sr.Release.Title,
-					Quality:         sr.Quality.String(),
-					Size:            sr.Release.Size,
-					Age:             releaseAge(sr.Release.PubDate),
-					Indexer:         sr.Indexer,
-					Score:           sr.Score,
-					Rejected:        sr.Rejected,
-					RejectionReason: sr.RejectionReason,
-					NzbURL:          sr.Release.Link,
-					NzbName:         sr.Release.Title,
-				}
-			}
-
-			// Check Plex availability
-			var plexHit *web.PlexHit
-			if svc.plex != nil && category == "movie" {
-				movie, _ := db.GetMovie(mediaID)
-				if movie != nil {
-					imdbID := ""
-					if movie.ImdbID.Valid {
-						imdbID = movie.ImdbID.String
-					}
-					if found, match, err := svc.plex.HasMovie(movie.Title, movie.Year, imdbID, movie.TmdbID, quality.Unknown); err == nil && found && match != nil {
-						plexHit = &web.PlexHit{
-							ServerName: match.ServerName,
-							Quality:    match.Quality.String(),
-						}
-					}
-				}
-			}
-
-			return rows, title, year, existingQuality, plexHit, nil
-		}
-
-		// Grab release callback.
-		grabReleaseFn := func(category string, mediaID int64, nzbURL, nzbName, qualityStr string, size int64) (string, error) {
-			if category == "movie" {
-				movie, err := db.GetMovie(mediaID)
-				if err != nil {
-					return "", fmt.Errorf("get movie: %w", err)
-				}
-				if err := movieExcluded(movie.Title, movie.Year, movie.TmdbID); err != nil {
-					return "", err
-				}
-			}
-			enqueued, err := db.EnqueueDownload(database.Grab{
-				Category: category, MediaID: mediaID, Title: nzbName,
-				URL: nzbURL, Release: nzbName, Size: size, Source: "usenet", Quality: qualityStr,
-			})
-			if err != nil {
-				return "", fmt.Errorf("enqueue: %w", err)
-			}
-			if !enqueued {
-				return "", fmt.Errorf("could not enqueue (may already be active or not in wanted/failed state)")
-			}
-			svc.log.Info("manual grab", "category", category, "id", mediaID, "release", nzbName, "quality", qualityStr)
-			return nzbName, nil
-		}
-
-		// Plex grab callback.
-		var grabPlexFn web.GrabPlexFunc
-		if svc.plex != nil {
-			grabPlexFn = func(category string, mediaID int64) (string, error) {
-				var ctx GrabContext
-				if category == "movie" {
-					movie, err := db.GetMovie(mediaID)
-					if err != nil {
-						return "", err
-					}
-					imdbID := ""
-					if movie.ImdbID.Valid {
-						imdbID = movie.ImdbID.String
-					}
-					ctx = GrabContext{
-						Category: "movie", MediaID: movie.ID, Title: movie.Title,
-						Year: movie.Year, ImdbID: imdbID, TmdbID: movie.TmdbID,
-					}
-				} else {
-					ep, err := db.GetEpisode(mediaID)
-					if err != nil {
-						return "", err
-					}
-					series, err := db.GetSeries(ep.SeriesID)
-					if err != nil {
-						return "", err
-					}
-					ctx = GrabContext{
-						Category: "episode", MediaID: ep.ID, Title: series.Title,
-						Season: ep.Season, Episode: ep.Episode, TmdbID: series.TmdbID,
-					}
-				}
-				grabbed, err := svc.grabFromPlex(ctx)
-				if err != nil {
-					return "", err
-				}
-				if !grabbed {
-					return "", fmt.Errorf("could not grab from plex")
-				}
-				return "grabbing from plex", nil
-			}
-		}
-
-		// LLM pick callback (nil if no LLM CLI available).
-		var llmPickFn web.LLMPickFunc
-		if svc.llmCLI != "" {
-			llmPickFn = func(category string, mediaID int64) <-chan string {
-				ch := make(chan string, 1)
-				go func() {
-					defer close(ch)
-					// Re-search to get current releases
-					var releases []ScoredRelease
-					var grabCtx GrabContext
-
-					if category == "movie" {
-						movie, err := db.GetMovie(mediaID)
-						if err != nil {
-							svc.log.Error("LLM pick: get movie", "id", mediaID, "err", err)
-							ch <- "Error: could not load movie"
-							return
-						}
-						imdbID := ""
-						if movie.ImdbID.Valid {
-							imdbID = movie.ImdbID.String
-						}
-						results, err := svc.SearchMovieReleases(imdbID, movie.Title, movie.Year)
-						if err != nil {
-							svc.log.Error("LLM pick: search movie releases", "title", movie.Title, "err", err)
-							ch <- "Error: indexer search failed"
-							return
-						}
-						if len(results) == 0 {
-							ch <- "No releases found"
-							return
-						}
-						releases = results
-						annotateRejections(db, "movie", movie.ID, releases)
-						grabCtx = GrabContext{
-							Category: "movie", MediaID: movie.ID, Title: movie.Title,
-							Year: movie.Year, ImdbID: imdbID, TmdbID: movie.TmdbID,
-							Existing: existingQualityFromDB(db, "movie", movie.ID),
-						}
-					} else {
-						ep, err := db.GetEpisode(mediaID)
-						if err != nil {
-							svc.log.Error("LLM pick: get episode", "id", mediaID, "err", err)
-							ch <- "Error: could not load episode"
-							return
-						}
-						series, err := db.GetSeries(ep.SeriesID)
-						if err != nil {
-							svc.log.Error("LLM pick: get series", "id", ep.SeriesID, "err", err)
-							ch <- "Error: could not load series"
-							return
-						}
-						tvdbID := 0
-						if series.TvdbID.Valid {
-							tvdbID = int(series.TvdbID.Int64)
-						}
-						cfg, err := svc.episodeConfig(series.ID, ep.Season, ep.Episode)
-						if err != nil {
-							svc.log.Error("LLM pick: quality profile", "series", series.Title, "err", err)
-							ch <- "Error: could not load quality profile"
-							return
-						}
-						results, err := svc.SearchEpisodeReleases(cfg, tvdbID, ep.Season, ep.Episode)
-						if err != nil {
-							svc.log.Error("LLM pick: search episode releases", "series", series.Title, "season", ep.Season, "episode", ep.Episode, "err", err)
-							ch <- "Error: indexer search failed"
-							return
-						}
-						if len(results) == 0 {
-							ch <- "No releases found"
-							return
-						}
-						releases = results
-						annotateRejections(db, "episode", ep.ID, releases)
-						grabCtx = GrabContext{
-							Category: "episode", MediaID: ep.ID, Title: series.Title,
-							Season: ep.Season, Episode: ep.Episode, TmdbID: series.TmdbID,
-							Existing: existingQualityFromDB(db, "episode", ep.ID),
-						}
-					}
-
-					idx, err := svc.LLMPickRelease(releases, grabCtx)
-					if err != nil {
-						svc.log.Error("LLM pick failed", "category", category, "id", mediaID, "err", err)
-						ch <- fmt.Sprintf("Error: %s", err)
-						return
-					}
-					if idx < 0 {
-						ch <- "SKIP — no acceptable release found."
-						return
-					}
-					ch <- fmt.Sprintf("Pick #%d — %s", idx+1, releases[idx].Release.Title)
-				}()
-				return ch
-			}
-		}
-
-		// Status callback.
-		statusFn := func() (*web.StatusData, error) {
-			var reply StatusReply
-			if err := svc.Status(&Empty{}, &reply); err != nil {
-				return nil, err
-			}
-			sd := &web.StatusData{
-				Running:       reply.Running,
-				QueueSize:     reply.QueueSize,
-				Downloading:   reply.Downloading,
-				FailedCount:   reply.FailedCount,
-				BlockedCount:  reply.BlockedCount,
-				BlockedActive: reply.BlockedActiveCount,
-				Parked:        reply.ParkedCount,
-				IndexerCount:  reply.IndexerCount,
-				MovieCount:    reply.MovieCount,
-				SeriesCount:   reply.SeriesCount,
-				LibraryMovies: reply.LibraryMovies,
-				LibraryTV:     reply.LibraryTV,
-			}
-			for _, c := range reply.Checks {
-				sd.Checks = append(sd.Checks, web.HealthCheckData{
-					Name: c.Name, Status: c.Status, Message: c.Message,
-				})
-			}
-			return sd, nil
-		}
-
-		refreshSeriesFn := func() error {
-			var reply RefreshSeriesReply
-			return svc.RefreshSeries(&Empty{}, &reply)
-		}
-
-		movieDeleteFn := func(movieID int64, search bool) (string, error) {
-			movie, err := db.GetMovie(movieID)
-			if err != nil {
-				return "", err
-			}
-			args := &MovieDeleteArgs{TmdbID: movie.TmdbID, Execute: true, Search: search}
-			var reply MovieDeleteReply
-			if err := svc.MovieDelete(args, &reply); err != nil {
-				return "", err
-			}
-			if reply.Deleted {
-				return fmt.Sprintf("deleted %s", reply.FilePath), nil
-			}
-			return "reset to wanted", nil
-		}
-
-		tvDeleteFn := func(episodeID int64, search bool) (string, error) {
-			ep, err := db.GetEpisode(episodeID)
-			if err != nil {
-				return "", err
-			}
-			series, err := db.GetSeries(ep.SeriesID)
-			if err != nil {
-				return "", err
-			}
-			args := &TVDeleteArgs{
-				TmdbID:  series.TmdbID,
-				Season:  ep.Season,
-				Episode: ep.Episode,
-				Execute: true,
-				Search:  search,
-			}
-			var reply TVDeleteReply
-			if err := svc.TVDelete(args, &reply); err != nil {
-				return "", err
-			}
-			if len(reply.Items) > 0 && reply.Items[0].Deleted {
-				return "deleted", nil
-			}
-			return "reset to wanted", nil
-		}
-
-		ws, err := web.New(db, cfg, log, retryFn, pauseFn, isPausedFn, evictFn, searchFn, searchAllFn, web.Options{
-			TMDBSearch:     tmdbSearchFn,
-			AddMedia:       addMediaFn,
-			SearchReleases: searchReleasesFn,
-			GrabRelease:    grabReleaseFn,
-			GrabPlex:       grabPlexFn,
-			LLMPick:        llmPickFn,
-			RefreshSeries:  refreshSeriesFn,
-			MovieDelete:    movieDeleteFn,
-			TVDelete:       tvDeleteFn,
-			Status:         statusFn,
-		})
-		if err != nil {
-			ln.Close()
-			return fmt.Errorf("daemon: create web server: %w", err)
-		}
-		webServer = ws
-		webErrCh := make(chan error, 1)
-		go func() {
-			if err := webServer.ListenAndServe(); err != nil && err.Error() != "http: Server closed" {
-				webErrCh <- err
-			}
-		}()
-		select {
-		case err := <-webErrCh:
-			log.Error("web server failed to start — dashboard unavailable", "error", err, "addr", fmt.Sprintf("%s:%d", cfg.Web.Bind, cfg.Web.Port))
-		case <-time.After(100 * time.Millisecond):
-			log.Info("web server started", "addr", fmt.Sprintf("%s:%d", cfg.Web.Bind, cfg.Web.Port))
-		}
-	}
-
-	// Backfill poster_path for existing movies and series.
-	go svc.backfillPosters()
-
 	// Start scheduler (episode search + movie search sweep + TMDB refresh).
 	sched := NewScheduler(svc, tc, seerrClient)
 	sched.Start(ctx)
@@ -3328,70 +2858,10 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 	<-ctx.Done()
 
 	log.Info("shutting down")
-	if webServer != nil {
-		webServer.Shutdown()
-	}
 	sched.Stop()
 	dl.Stop()
 	ln.Close()
 	return nil
-}
-
-// backfillPosters fetches poster_path from TMDB for movies and series that
-// don't have one yet. Runs once on startup, skips failures.
-func (svc *Service) backfillPosters() {
-	if svc.tmdb == nil {
-		return
-	}
-	movies, err := svc.db.MoviesWithoutPoster()
-	if err != nil {
-		svc.log.Warn("backfill: failed to query movies without poster", "error", err)
-		return
-	}
-	var movieCount int
-	for _, m := range movies {
-		info, err := svc.tmdb.GetMovie(m.TmdbID)
-		if err != nil {
-			svc.log.Warn("backfill: TMDB movie lookup failed", "tmdb_id", m.TmdbID, "error", err)
-			time.Sleep(250 * time.Millisecond)
-			continue
-		}
-		if info.PosterPath != "" {
-			if err := svc.db.UpdateMoviePoster(m.ID, info.PosterPath); err != nil {
-				svc.log.Warn("backfill: failed to update movie poster", "id", m.ID, "error", err)
-			} else {
-				movieCount++
-			}
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-
-	series, err := svc.db.SeriesWithoutPoster()
-	if err != nil {
-		svc.log.Warn("backfill: failed to query series without poster", "error", err)
-		return
-	}
-	var seriesCount int
-	for _, s := range series {
-		info, err := svc.tmdb.GetSeries(s.TmdbID)
-		if err != nil {
-			svc.log.Warn("backfill: TMDB series lookup failed", "tmdb_id", s.TmdbID, "error", err)
-			time.Sleep(250 * time.Millisecond)
-			continue
-		}
-		if info.PosterPath != "" {
-			if err := svc.db.UpdateSeriesPoster(s.ID, info.PosterPath); err != nil {
-				svc.log.Warn("backfill: failed to update series poster", "id", s.ID, "error", err)
-			} else {
-				seriesCount++
-			}
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-
-	if movieCount > 0 || seriesCount > 0 {
-		svc.log.Info("backfill: poster paths updated", "movies", movieCount, "series", seriesCount)
-	}
 }
 
 // serve runs the RPC server on the given listener. Used by tests to skip

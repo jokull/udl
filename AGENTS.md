@@ -51,7 +51,7 @@ go test -race ./... -count=1   # race detector
 
 - **Single binary**, single config (`~/.config/udl/config.toml`), single db (`~/.config/udl/udl.db`)
 - **CLI ↔ Daemon** via `net/rpc` over Unix socket (`~/.config/udl/udl.sock`)
-- **Web UI** at `udl.plex.uno` (Caddy reverse proxy → localhost:9876), htmx + SSE
+- **Two surfaces, CLI and MCP (`mcp/`, which runs the CLI).** The web page was removed in v0.4.0.
 - **Daemon** runs: episode search (air-date-driven, 2m tick), movie search sweep (6h), downloader (polls queue every 5s)
 - **Download pipeline:** fetch NZB → parse → NNTP segment download → yEnc decode → PAR2 verify/repair → RAR/7z extract → cleanup → import to library
 - **Plex download pipeline:** probe → verified 2 MiB range blocks into a persistent `.part` (+ `.meta.json` resume sidecar) → exact-size check → rename → import. Interruptions resume from the last verified block; the partial is only discarded on terminal failures or after the retry budget is spent.
@@ -116,7 +116,6 @@ internal/
   tmdb/                   TMDB API wrapper (movies, TV, TVDB/IMDB cross-refs)
   plex/                   Plex friend-server availability check
   migrate/                Sonarr/Radarr import commands
-  web/                    Embedded HTTP server (htmx templates, SSE queue updates)
   yenc/                   yEnc binary-to-text decoder with CRC32 verification
 ```
 

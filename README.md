@@ -118,7 +118,7 @@ UDL runs as a LaunchAgent for always-on background operation. The binary needs c
    </dict>
    </plist>
    ```
-   `ProcessType = Interactive` prevents macOS App Nap from throttling the daemon during idle periods — without it, the first web request after inactivity stalls for several seconds.
+   `ProcessType = Interactive` prevents macOS App Nap from throttling the daemon during idle periods — without it, the first command after inactivity stalls for several seconds.
 4. Load:
    ```bash
    launchctl load ~/Library/LaunchAgents/com.udl.daemon.plist
@@ -317,21 +317,7 @@ udl shadow exclude movies --title "text"   # ...or any title containing this tex
 udl shadow include movies <tmdb-id>        # lift an exclusion (also takes --title)
 ```
 
-## Web UI
-
-Enable the optional web dashboard by adding a `[web]` section to config:
-
-```toml
-[web]
-port = 9876
-bind = "127.0.0.1"
-```
-
-The dashboard shows library stats, active downloads with live progress (via SSE), queue status, wanted items, series schedule, and download history. Navigation: Queue, Movies, Series, Wanted, Schedule, History.
-
-![UDL Dashboard](docs/dashboard.png)
-
-Pages use htmx for dynamic updates — the queue refreshes automatically via server-sent events.
+## Reclaiming space
 
 Read-only delete-candidate report for AI handoff. Queries your owned Plex server's watch history and lists items never watched, added more than N days ago, with per-row watch count, last-watched, size, and safety hints (shadow coverage, rarity, holiday viewing, ...). Nothing is ever deleted by this command — `udl tv delete` / `udl movie delete` are the only deleters.
 
@@ -348,26 +334,6 @@ delete  movie   Late Night (2024)    WEBDL-1080p   120d  4.2 GB  0             -
 delete  episode Bluey S03E12         1080p          140d  900 MB  0             -             -           shadow-covered:dubbed
 ...
 12 delete candidates (169 GB reclaimable), 340 kept — read-only report for AI handoff
-```
-
-Reclaim disk space by deleting media that was never watched on your Plex server. Queries your owned Plex server's watch history and identifies items added more than N days ago with zero plays.
-
-```bash
-udl plex cleanup                 # dry-run — shows what would be deleted
-udl plex cleanup --days 30       # items older than 30 days (default: 90)
-udl plex cleanup --execute       # actually delete files and reset to "wanted"
-udl plex cleanup --verbose       # also show kept items with reasons
-```
-
-Output:
-```
-ACTION  TYPE    TITLE                QUALITY       AGE   SIZE
-delete  movie   Late Night (2024)    WEBDL-1080p   120d  4.2 GB
-delete  series  The Bear (2022)      WEBDL-1080p   95d   18.7 GB
-keep    movie   Dune Part Two (2024) WEBDL-1080p   45d   — (too recent)
-keep    series  Severance (2022)     WEBDL-1080p   60d   — (watched)
-
-would delete 2 items (22.9 GB), keep 2 — use --execute to apply
 ```
 
 ## Plex Libraries
@@ -549,9 +515,6 @@ bias = 25            # optional nudge, in percent of reliability
 url = "https://requests.example.com"  # optional, Overseerr/Jellyseerr URL
 apikey = "your-seerr-api-key"         # auto-approves requests and adds to UDL
 
-[web]
-port = 9876          # optional, enables web dashboard
-bind = "127.0.0.1"   # default: localhost only
 ```
 
 ## Library Import
@@ -607,8 +570,8 @@ Search indexers → Score & filter releases (or LLM pick) → Fetch NZB
   → Import to library with canonical naming
 ```
 
-Failed downloads are automatically blocklisted so re-search picks a different release.
-Stuck downloads (>2h) are auto-reset. Disk space is checked before starting (2x + 1GB).
+A release that arrives broken is blocklisted, so the next search picks another; network faults are retried with growing waits.
+Disk space is checked before starting (2x + 1GB).
 
 ## Testing
 
@@ -631,13 +594,13 @@ go test ./internal/daemon/ -run TestLibrary -v    # library management tests
 - **Seerr integration** auto-approves Overseerr/Jellyseerr requests and adds them to the library
 - **LLM-assisted release selection** — when `codex` or `claude` CLI is in PATH, asks the LLM to pick the best release instead of pure score-ordering. Falls back to scoring when unavailable or on error
 - **Quality profiles:** 720p, 1080p (default), 4k, 4k-only, remux — each with min/preferred/upgrade tiers, overridable per series, season or episode
-- **Original language tracking** — stores TMDB original language for movies and series, displayed in CLI and web UI
+- **Original language tracking** — stores TMDB original language for movies and series, shown by the CLI
 
 ## Design Principles
 
 - Usenet only — no torrents
-- Optional web dashboard — CLI is the primary interface
+- Command line and MCP only — no web page
 - No custom naming templates
 - Minimal config surface — provider credentials, indexer keys, library paths
-- Failed releases are blocklisted, not retried
+- Broken releases are blocklisted; faults that were not theirs are retried
 - Atomic file imports (write to tmp, fsync, rename)

@@ -9,7 +9,7 @@ import "testing"
 func TestRearmGrabCap(t *testing.T) {
 	svc, db := testService(t)
 
-	id, err := db.AddMovie(4242, "tt4242", "Parked Movie", 2024, "", "")
+	id, err := db.AddMovie(4242, "tt4242", "Parked Movie", 2024, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestRearmGrabCap(t *testing.T) {
 func TestRearmGrabCapWithoutHistory(t *testing.T) {
 	svc, db := testService(t)
 
-	id, err := db.AddMovie(4243, "tt4243", "Fresh Movie", 2024, "", "")
+	id, err := db.AddMovie(4243, "tt4243", "Fresh Movie", 2024, "")
 	if err != nil {
 		t.Fatal(err)
 	}

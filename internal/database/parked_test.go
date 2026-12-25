@@ -7,7 +7,7 @@ import "testing"
 func TestParkedCount(t *testing.T) {
 	db := openBlocklistDB(t)
 
-	id, _ := db.AddMovie(1, "tt1", "Parked Movie", 2024, "", "")
+	id, _ := db.AddMovie(1, "tt1", "Parked Movie", 2024, "")
 	if n, err := db.ParkedCount(); err != nil || n != 0 {
 		t.Fatalf("parked = %d (err %v), want 0 before anything is parked", n, err)
 	}
@@ -24,7 +24,7 @@ func TestParkedCount(t *testing.T) {
 	}
 
 	// An ordinary failure is not a parked item.
-	id2, _ := db.AddMovie(2, "tt2", "Failed Movie", 2024, "", "")
+	id2, _ := db.AddMovie(2, "tt2", "Failed Movie", 2024, "")
 	if err := db.SetMediaDownloadError("movie", id2, "post-processing failed: par2"); err != nil {
 		t.Fatal(err)
 	}

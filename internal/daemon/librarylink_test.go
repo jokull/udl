@@ -47,7 +47,7 @@ func addDownloaded(t *testing.T, db *database.DB, sid int64, n int, dir, name st
 func TestCleanupThroughLink(t *testing.T) {
 	svc, db := testService(t)
 	real := linkedTV(t, svc)
-	sid, err := db.AddSeries(1, 2, "", "Show", 2025, "", "")
+	sid, err := db.AddSeries(1, 2, "", "Show", 2025, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestCleanupThroughLink(t *testing.T) {
 
 func TestCleanupRenameNeverReplaces(t *testing.T) {
 	svc, db := testService(t)
-	sid, err := db.AddSeries(1, 2, "", "Show", 2025, "", "")
+	sid, err := db.AddSeries(1, 2, "", "Show", 2025, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestDeleteNeverTakesTheLibrary(t *testing.T) {
 	loose := filepath.Join(root, "loose.mkv")
 	createFakeMedia(t, loose)
 	createFakeMedia(t, filepath.Join(root, "Other (2020)", "other.mkv"))
-	id, err := db.AddMovie(7, "", "Loose", 2024, "", "")
+	id, err := db.AddMovie(7, "", "Loose", 2024, "")
 	if err != nil {
 		t.Fatal(err)
 	}
