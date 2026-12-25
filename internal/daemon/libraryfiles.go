@@ -4,9 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jokull/udl/internal/organize"
+	"github.com/jokull/udl/internal/parser"
+	"github.com/jokull/udl/internal/quality"
 )
 
 // minVideoSize is below any real video, but above the few KB that macOS
@@ -20,14 +25,34 @@ type brokenFile struct {
 	Title    string
 	Path     string
 	Problem  string
-	Missing  bool // nothing there, as opposed to something useless
+	Missing  bool   // nothing there, as opposed to something useless
+	Found    string // the video, if it is in the item's folder under another name
+}
+
+// findVideo looks in a folder for a video that accept agrees to. It returns ""
+// if there is none, or more than one to choose from.
+func findVideo(dir string, accept func(name string) bool) string {
+	entries, _ := os.ReadDir(dir)
+	var found string
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() < minVideoSize ||
+			!organize.IsMediaFile(e.Name()) || !accept(e.Name()) {
+			continue
+		}
+		if found != "" {
+			return ""
+		}
+		found = filepath.Join(dir, e.Name())
+	}
+	return found
 }
 
 // brokenFiles compares what the database calls downloaded with the disk. A
 // library that is not there is returned in offline and not judged: an unplugged
 // drive must not look like a thousand lost files.
 func (s *Service) brokenFiles() (broken []brokenFile, offline []string, err error) {
-	check := func(category string, id int64, title, path string) {
+	check := func(category string, id int64, title, path string, find func() string) {
 		b := brokenFile{Category: category, ID: id, Title: title, Path: path}
 		if path == "" {
 			b.Problem, b.Missing = "no file recorded", true
@@ -40,6 +65,11 @@ func (s *Service) brokenFiles() (broken []brokenFile, offline []string, err erro
 		} else {
 			return
 		}
+		if b.Missing {
+			if b.Found = find(); b.Found != "" {
+				b.Problem = "the database lost track of its file"
+			}
+		}
 		broken = append(broken, b)
 	}
 
@@ -49,7 +79,10 @@ func (s *Service) brokenFiles() (broken []brokenFile, offline []string, err erro
 			return nil, nil, fmt.Errorf("downloaded movies: %w", err)
 		}
 		for _, m := range movies {
-			check("movie", m.ID, fmt.Sprintf("%s (%d)", m.Title, m.Year), m.FilePath.String)
+			check("movie", m.ID, fmt.Sprintf("%s (%d)", m.Title, m.Year), m.FilePath.String, func() string {
+				dir := filepath.Dir(organize.MoviePath(s.cfg.Library.Movies, m.Title, m.Year, quality.Unknown, ".mkv"))
+				return findVideo(dir, func(string) bool { return true })
+			})
 		}
 	} else {
 		offline = append(offline, s.cfg.Library.Movies)
@@ -60,7 +93,17 @@ func (s *Service) brokenFiles() (broken []brokenFile, offline []string, err erro
 			return nil, nil, fmt.Errorf("downloaded episodes: %w", err)
 		}
 		for _, ep := range episodes {
-			check("episode", ep.ID, fmt.Sprintf("%s S%02dE%02d", ep.SeriesTitle, ep.Season, ep.Episode), ep.FilePath.String)
+			check("episode", ep.ID, fmt.Sprintf("%s S%02dE%02d", ep.SeriesTitle, ep.Season, ep.Episode), ep.FilePath.String, func() string {
+				series, err := s.db.GetSeries(ep.SeriesID)
+				if err != nil {
+					return ""
+				}
+				dir := filepath.Dir(organize.EpisodePath(s.cfg.Library.TV, series.Title, series.Year, ep.Season, ep.Episode, "", quality.Unknown, ".mkv"))
+				return findVideo(dir, func(name string) bool {
+					p := parser.Parse(name)
+					return p.Season == ep.Season && p.Episode == ep.Episode
+				})
+			})
 		}
 	} else {
 		offline = append(offline, s.cfg.Library.TV)

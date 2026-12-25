@@ -68,3 +68,45 @@ func TestLibraryFilesCheck(t *testing.T) {
 		}
 	}
 }
+
+// A lost path is not a lost file: cleanup records it again instead of
+// downloading the episode a second time.
+func TestCleanupRelinksFile(t *testing.T) {
+	svc, db := testService(t)
+	sid, err := db.AddSeries(1, 2, "", "LOL: Show", 2025, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(svc.cfg.Library.TV, "LOL Show (2025)", "Season 02")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for n := 5; n <= 7; n++ {
+		if err := db.AddEpisode(sid, 2, n, "Title", "2025-01-01"); err != nil {
+			t.Fatal(err)
+		}
+		ep, err := db.FindEpisode(sid, 2, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpdateEpisodeStatus(ep.ID, "downloaded", "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(dir, "LOL.Show.S02E06.TBA.WEBDL-1080p.mkv")
+	if err := os.WriteFile(file, make([]byte, 2<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var reply LibraryCleanupReply
+	svc.checkMissingFiles(&LibraryCleanupArgs{Execute: true}, &reply)
+	if reply.Missing != 2 {
+		t.Errorf("missing = %d, want the two without a file", reply.Missing)
+	}
+	ep, err := db.FindEpisode(sid, 2, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Status != "downloaded" || ep.FilePath.String != file || ep.Quality.String != "WEBDL-1080p" {
+		t.Errorf("S02E06 = %s %q %q, want it relinked", ep.Status, ep.FilePath.String, ep.Quality.String)
+	}
+}

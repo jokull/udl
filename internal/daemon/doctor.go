@@ -111,7 +111,7 @@ func hintForCheck(name, status string) string {
 	case strings.HasPrefix(name, "disk:"):
 		return "free space, or prune stale downloads with 'udl library prune-incomplete --execute'"
 	case name == "library:files":
-		return "'udl library cleanup' lists the missing ones, and with --execute puts them back on the wanted list"
+		return "'udl library cleanup' lists them; with --execute it relinks files that are there and puts missing ones back on the wanted list"
 	case strings.HasPrefix(name, "shadow-manifest:"):
 		return "'udl shadow manifest " + strings.TrimPrefix(name, "shadow-manifest:") + "' rebuilds it; the running agent reloads it in place"
 	case strings.HasPrefix(name, "shadow:"):

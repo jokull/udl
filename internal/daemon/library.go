@@ -760,7 +760,8 @@ func (s *Service) walkLibrary(root, mediaType string, tracked map[string]library
 }
 
 // checkMissingFiles reports "downloaded" entries whose file is gone, and
-// optionally resets them to "wanted". A library that is offline is skipped.
+// optionally resets them to "wanted", or records the path again if the video
+// is in its folder after all. A library that is offline is skipped.
 func (s *Service) checkMissingFiles(args *LibraryCleanupArgs, reply *LibraryCleanupReply) {
 	broken, offline, err := s.brokenFiles()
 	if err != nil {
@@ -772,6 +773,19 @@ func (s *Service) checkMissingFiles(args *LibraryCleanupArgs, reply *LibraryClea
 	}
 	for _, b := range broken {
 		if !b.Missing {
+			continue
+		}
+		if b.Found != "" {
+			// The video is there; downloading it again would be a waste.
+			reply.Findings = append(reply.Findings, CleanupFinding{
+				FilePath: b.Found, Finding: "unlinked", MediaType: b.Category, Title: b.Title,
+			})
+			if args.Execute {
+				q := parser.Parse(filepath.Base(b.Found)).Quality
+				if err := s.db.UpdateMediaStatus(b.Category, b.ID, "downloaded", q.String(), b.Found); err != nil {
+					s.log.Error("cleanup: relink file", "title", b.Title, "error", err)
+				}
+			}
 			continue
 		}
 		reply.Findings = append(reply.Findings, CleanupFinding{
