@@ -49,7 +49,7 @@ var versionCmd = &cobra.Command{
 
 func init() {
 	daemonCmd.Flags().String("log-file", "", "Log file to keep bounded (default ~/Library/Logs/udl.log)")
-	rootCmd.AddCommand(daemonCmd, versionCmd, initCmd, migrateCmd, shadowCmd)
+	rootCmd.AddCommand(daemonCmd, mcpCmd, versionCmd, initCmd, migrateCmd, shadowCmd)
 }
 
 // Every other command is an operation, defined in internal/ops and shared with

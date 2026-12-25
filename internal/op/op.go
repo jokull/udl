@@ -116,6 +116,9 @@ func (o *Op) ToolName() string {
 	return strings.NewReplacer(".", "_", "-", "_").Replace(o.Name)
 }
 
+// Planned reports whether the operation is a dry run until execute is set.
+func (o *Op) Planned() bool { return o.planned }
+
 // Description is the help a remote caller sees.
 func (o *Op) Description() string {
 	text := o.Short + "."
