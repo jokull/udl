@@ -44,6 +44,14 @@ codesign --force --sign "UDL" ~/bin/udl && launchctl load ~/Library/LaunchAgents
   A shutdown (`stopping(ctx)`) must leave the item as it was: blame nothing, delete nothing.
 - **Disk check (`libraryfiles.go`):** every 6h, "downloaded" items without a usable file are
   reported in `udl status`, never reset. An empty or missing library root is "offline".
+- **Comparing library files:** by identity (`sameFile`, `identify`), never by path text. A
+  library behind a link has two valid paths per file, and "path differs, so delete the old
+  one" then deletes the only copy. Walk a library with `walkDir`; `filepath.WalkDir` does
+  not enter a root that is a link. `library cleanup --delete` wants `--confirm <n>` above 10.
+- **Releasing:** run a build live first, then tag `vX.Y.Z` on a green `main` and run
+  `goreleaser release --clean --release-notes <file>` on mac-mini with
+  `GITHUB_TOKEN=$(gh auth token)`. It publishes the GitHub release and the Homebrew formula
+  in `jokull/homebrew-tap`. Write the notes for users: what changes for them, and what to do.
 - **Failure taxonomy (`internal/failure`):** every failure carries a class — `content`,
   `manual`, `missing`, `transport`, `permission`, `local`, `client`, `unknown`. Only
   `content`/`manual` block a release permanently; `local`/`client` record nothing at all

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -8,8 +9,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/jokull/udl/internal/database"
 	"github.com/jokull/udl/internal/organize"
 	"github.com/jokull/udl/internal/parser"
 	"github.com/jokull/udl/internal/quality"
@@ -56,6 +59,7 @@ type LibraryCleanupArgs struct {
 	Rename  bool
 	Delete  bool // delete orphan files (requires Execute)
 	Execute bool
+	Confirm int // how many orphans Delete may remove, once there are many
 }
 
 // CleanupFinding describes the state of a single file in the library.
@@ -65,8 +69,12 @@ type CleanupFinding struct {
 	Finding      string // "orphan", "misnamed", "missing"
 	MediaType    string
 	Title        string
+	Folder       string // the title's folder in the library
+	Size         int64
 	Renamed      bool
 	Deleted      bool
+
+	id int64 // of the movie or episode
 }
 
 // LibraryCleanupReply contains the reply for the LibraryCleanup RPC method.
@@ -143,7 +151,7 @@ func (s *Service) LibraryImport(args *LibraryImportArgs, reply *LibraryImportRep
 
 	// Collect media files.
 	var mediaFiles []string
-	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	walkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -316,7 +324,7 @@ func (s *Service) LibraryImport(args *LibraryImportArgs, reply *LibraryImportRep
 								reply.Errors = append(reply.Errors, fmt.Sprintf("upgrade import %s: %v", filePath, err))
 								continue
 							}
-							if oldPath != destPath {
+							if !sameFile(oldPath, destPath) {
 								os.Remove(oldPath)
 							}
 							s.db.UpdateEpisodeStatus(dbEp.ID, "downloaded", q.String(), destPath)
@@ -502,7 +510,7 @@ func (s *Service) LibraryImport(args *LibraryImportArgs, reply *LibraryImportRep
 							reply.Errors = append(reply.Errors, fmt.Sprintf("upgrade import %s: %v", filePath, err))
 							continue
 						}
-						if oldPath != destPath {
+						if !sameFile(oldPath, destPath) {
 							os.Remove(oldPath)
 						}
 						s.db.UpdateMovieStatus(dbMovie.ID, "downloaded", q.String(), destPath)
@@ -589,31 +597,62 @@ func (s *Service) LibraryCleanup(args *LibraryCleanupArgs, reply *LibraryCleanup
 		return fmt.Errorf("LibraryCleanup: %w", err)
 	}
 
-	// Combine into a single lookup.
-	tracked := make(map[string]libraryTrackedFile)
-	for fp, id := range moviePaths {
-		tracked[fp] = libraryTrackedFile{mediaType: "movie", id: id}
+	// Files are matched by identity: a library reached through a link, or moved
+	// since the import, has the same files under another path.
+	tracked := make(map[fileID]libraryTrackedFile)
+	track := func(paths map[string]int64, mediaType string) error {
+		for path, id := range paths {
+			fid, err := identify(path)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				// Without this file's identity it would look like an orphan.
+				return fmt.Errorf("LibraryCleanup: %w", err)
+			}
+			tracked[fid] = libraryTrackedFile{mediaType: mediaType, id: id}
+		}
+		return nil
 	}
-	for fp, id := range episodePaths {
-		tracked[fp] = libraryTrackedFile{mediaType: "episode", id: id}
+	if err := track(moviePaths, "movie"); err != nil {
+		return err
+	}
+	if err := track(episodePaths, "episode"); err != nil {
+		return err
 	}
 
-	// Walk movies directory.
-	s.walkLibrary(s.cfg.Library.Movies, "movie", tracked, args, reply)
+	s.walkLibrary(s.cfg.Library.Movies, "movie", tracked, reply)
+	s.walkLibrary(s.cfg.Library.TV, "episode", tracked, reply)
 
-	// Walk TV directory.
-	s.walkLibrary(s.cfg.Library.TV, "episode", tracked, args, reply)
-
-	// Check for missing files (in DB but not on disk).
-	s.checkMissingFiles(args, reply)
-
-	// Remove empty directories if any files were deleted or renamed.
+	// Decide before touching anything.
+	if args.Delete && args.Execute && reply.Orphans > orphansWithoutConfirm && args.Confirm != reply.Orphans {
+		var size int64
+		for _, f := range reply.Findings {
+			if f.Finding == "orphan" {
+				size += f.Size
+			}
+		}
+		return fmt.Errorf("this would delete %d files (%s) that udl does not track, nothing was changed; if that is what you want, add --confirm %d",
+			reply.Orphans, formatBytes(size), reply.Orphans)
+	}
 	if args.Execute {
 		var changed bool
-		for _, f := range reply.Findings {
-			if f.Deleted || f.Renamed {
-				changed = true
-				break
+		for i := range reply.Findings {
+			f := &reply.Findings[i]
+			switch {
+			case f.Finding == "orphan" && args.Delete:
+				if err := os.Remove(f.FilePath); err != nil {
+					s.log.Error("cleanup: delete orphan", "path", f.FilePath, "error", err)
+					continue
+				}
+				s.log.Info("cleanup: deleted orphan", "path", f.FilePath)
+				f.Deleted, changed = true, true
+			case f.Finding == "misnamed" && args.Rename:
+				if err := s.renameToExpected(f); err != nil {
+					s.log.Error("cleanup: rename", "from", f.FilePath, "to", f.ExpectedPath, "error", err)
+					continue
+				}
+				f.Renamed, changed = true, true
 			}
 		}
 		if changed {
@@ -622,141 +661,165 @@ func (s *Service) LibraryCleanup(args *LibraryCleanupArgs, reply *LibraryCleanup
 		}
 	}
 
+	// Last, so that it sees the files where they are now.
+	s.checkMissingFiles(args, reply)
 	return nil
 }
 
-// libraryTrackedFile associates a file path with its media type and DB ID.
+// orphansWithoutConfirm is how many files --delete removes without being told
+// the number. More than a few usually means a collection udl never managed.
+const orphansWithoutConfirm = 10
+
+// libraryTrackedFile associates a file with its media type and DB ID.
 type libraryTrackedFile struct {
 	mediaType string
 	id        int64
 }
 
-// walkLibrary scans a library directory and classifies files as ok, orphan, or misnamed.
-func (s *Service) walkLibrary(root, mediaType string, tracked map[string]libraryTrackedFile, args *LibraryCleanupArgs, reply *LibraryCleanupReply) {
+// fileID identifies a file whatever path leads to it.
+type fileID struct{ dev, ino uint64 }
+
+func identify(path string) (fileID, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fileID{}, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fileID{}, fmt.Errorf("cannot identify %s", path)
+	}
+	return fileID{uint64(st.Dev), uint64(st.Ino)}, nil
+}
+
+// sameFile reports whether two paths lead to one existing file.
+func sameFile(a, b string) bool {
+	x, errA := identify(a)
+	y, errB := identify(b)
+	return errA == nil && errB == nil && x == y
+}
+
+// walkDir is filepath.WalkDir for the contents of a root that may be a link.
+func walkDir(root string, fn fs.WalkDirFunc) {
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		filepath.WalkDir(filepath.Join(root, e.Name()), fn)
+	}
+}
+
+// walkLibrary scans a library directory and classifies files as ok, orphan, or
+// misnamed. It changes nothing.
+func (s *Service) walkLibrary(root, mediaType string, tracked map[fileID]libraryTrackedFile, reply *LibraryCleanupReply) {
 	if root == "" {
 		return
 	}
-	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	walkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !organize.IsMediaFile(path) {
 			return nil
 		}
-		if !organize.IsMediaFile(path) {
+		fid, err := identify(path)
+		if err != nil {
+			s.log.Warn("cleanup: skipping file", "path", path, "error", err)
 			return nil
 		}
 		reply.Scanned++
 
-		tf, isTracked := tracked[path]
+		rel, _ := filepath.Rel(root, path)
+		folder, _, _ := strings.Cut(rel, string(filepath.Separator))
+		finding := CleanupFinding{FilePath: path, MediaType: mediaType, Folder: folder}
+		if info, err := os.Stat(path); err == nil {
+			finding.Size = info.Size()
+		}
+
+		tf, isTracked := tracked[fid]
 		if !isTracked {
-			// Orphan: file exists on disk but not in DB.
-			finding := CleanupFinding{
-				FilePath:  path,
-				Finding:   "orphan",
-				MediaType: mediaType,
-			}
-			if args.Delete && args.Execute {
-				if err := os.Remove(path); err != nil {
-					s.log.Error("cleanup: delete orphan", "path", path, "error", err)
-				} else {
-					finding.Deleted = true
-				}
-			}
+			finding.Finding = "orphan"
 			reply.Findings = append(reply.Findings, finding)
 			reply.Orphans++
 			return nil
 		}
 
-		// Tracked — check if the name matches what we'd generate.
-		var expectedPath string
-		var title string
-		switch tf.mediaType {
-		case "movie":
-			movie, err := s.db.GetMovie(tf.id)
-			if err != nil {
-				s.log.Warn("cleanup: get movie", "id", tf.id, "error", err)
-				return nil
-			}
-			q := quality.Unknown
-			if movie.Quality.Valid {
-				q = quality.Parse(movie.Quality.String)
-			}
-			ext := strings.ToLower(filepath.Ext(path))
-			expectedPath = organize.MoviePath(s.cfg.Library.Movies, movie.Title, movie.Year, q, ext)
-			title = fmt.Sprintf("%s (%d)", movie.Title, movie.Year)
-
-		case "episode":
-			ep, err := s.db.GetEpisode(tf.id)
-			if err != nil {
-				s.log.Warn("cleanup: get episode", "id", tf.id, "error", err)
-				return nil
-			}
-			series, err := s.db.GetSeries(ep.SeriesID)
-			if err != nil {
-				s.log.Warn("cleanup: get series", "id", ep.SeriesID, "error", err)
-				return nil
-			}
-			q := quality.Unknown
-			if ep.Quality.Valid {
-				q = quality.Parse(ep.Quality.String)
-			}
-			epTitle := ""
-			if ep.Title.Valid {
-				epTitle = ep.Title.String
-			}
-			ext := strings.ToLower(filepath.Ext(path))
-			expectedPath = organize.EpisodePath(s.cfg.Library.TV, series.Title, series.Year,
-				ep.Season, ep.Episode, epTitle, q, ext)
-			title = fmt.Sprintf("%s S%02dE%02d", series.Title, ep.Season, ep.Episode)
-		}
-
-		if path == expectedPath {
-			// File is correctly named — skip (don't add to findings to keep output concise).
+		expected, title, err := s.expectedPath(tf, strings.ToLower(filepath.Ext(path)))
+		if err != nil {
+			s.log.Warn("cleanup: expected path", "path", path, "error", err)
 			return nil
 		}
-
-		// Misnamed.
-		finding := CleanupFinding{
-			FilePath:     path,
-			ExpectedPath: expectedPath,
-			Finding:      "misnamed",
-			MediaType:    tf.mediaType,
-			Title:        title,
+		if path == expected || sameFile(path, expected) {
+			return nil
 		}
-
-		if args.Rename && args.Execute && expectedPath != "" {
-			if err := os.MkdirAll(filepath.Dir(expectedPath), 0o755); err != nil {
-				s.log.Error("cleanup: mkdir", "path", expectedPath, "error", err)
-			} else if err := os.Rename(path, expectedPath); err != nil {
-				s.log.Error("cleanup: rename", "from", path, "to", expectedPath, "error", err)
-			} else {
-				finding.Renamed = true
-				// Update DB path.
-				switch tf.mediaType {
-				case "movie":
-					movie, _ := s.db.GetMovie(tf.id)
-					if movie != nil {
-						q := ""
-						if movie.Quality.Valid {
-							q = movie.Quality.String
-						}
-						s.db.UpdateMovieStatus(tf.id, movie.Status, q, expectedPath)
-					}
-				case "episode":
-					ep, _ := s.db.GetEpisode(tf.id)
-					if ep != nil {
-						q := ""
-						if ep.Quality.Valid {
-							q = ep.Quality.String
-						}
-						s.db.UpdateEpisodeStatus(tf.id, ep.Status, q, expectedPath)
-					}
-				}
-			}
-		}
-
+		finding.Finding, finding.ExpectedPath = "misnamed", expected
+		finding.MediaType, finding.Title, finding.id = tf.mediaType, title, tf.id
 		reply.Findings = append(reply.Findings, finding)
 		reply.Misnamed++
 		return nil
 	})
+}
+
+// expectedPath is where a tracked file belongs, and what to call the item.
+func (s *Service) expectedPath(tf libraryTrackedFile, ext string) (path, title string, err error) {
+	if tf.mediaType == "movie" {
+		movie, err := s.db.GetMovie(tf.id)
+		if err != nil {
+			return "", "", err
+		}
+		return organize.MoviePath(s.cfg.Library.Movies, movie.Title, movie.Year, quality.Parse(movie.Quality.String), ext),
+			fmt.Sprintf("%s (%d)", movie.Title, movie.Year), nil
+	}
+	ep, err := s.db.GetEpisode(tf.id)
+	if err != nil {
+		return "", "", err
+	}
+	series, err := s.db.GetSeries(ep.SeriesID)
+	if err != nil {
+		return "", "", err
+	}
+	return organize.EpisodePath(s.cfg.Library.TV, series.Title, series.Year,
+			ep.Season, ep.Episode, ep.Title.String, quality.Parse(ep.Quality.String), ext),
+		fmt.Sprintf("%s S%02dE%02d", series.Title, ep.Season, ep.Episode), nil
+}
+
+// renameToExpected moves a misnamed video, and the subtitles named after it,
+// to where they belong. It never replaces a file.
+func (s *Service) renameToExpected(f *CleanupFinding) error {
+	if exists(f.ExpectedPath) {
+		return fmt.Errorf("there is already a file at the destination")
+	}
+	if err := os.MkdirAll(filepath.Dir(f.ExpectedPath), 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(f.FilePath, f.ExpectedPath); err != nil {
+		return err
+	}
+	var err error
+	if f.MediaType == "movie" {
+		var m *database.Movie
+		if m, err = s.db.GetMovie(f.id); err == nil {
+			err = s.db.UpdateMovieStatus(f.id, m.Status, m.Quality.String, f.ExpectedPath)
+		}
+	} else {
+		var ep *database.Episode
+		if ep, err = s.db.GetEpisode(f.id); err == nil {
+			err = s.db.UpdateEpisodeStatus(f.id, ep.Status, ep.Quality.String, f.ExpectedPath)
+		}
+	}
+	if err != nil {
+		// Without a record of the move the file would look missing.
+		return errors.Join(err, os.Rename(f.ExpectedPath, f.FilePath))
+	}
+
+	base := strings.TrimSuffix(f.FilePath, filepath.Ext(f.FilePath))
+	target := strings.TrimSuffix(f.ExpectedPath, filepath.Ext(f.ExpectedPath))
+	entries, _ := os.ReadDir(filepath.Dir(f.FilePath))
+	for _, e := range entries {
+		sub := filepath.Join(filepath.Dir(f.FilePath), e.Name())
+		suffix, ok := strings.CutPrefix(sub, base+".")
+		if !ok || !organize.IsSubtitleFile(sub) || exists(target+"."+suffix) {
+			continue
+		}
+		if err := os.Rename(sub, target+"."+suffix); err != nil {
+			s.log.Warn("cleanup: rename subtitle", "path", sub, "error", err)
+		}
+	}
+	return nil
 }
 
 // checkMissingFiles reports "downloaded" entries whose file is gone, and
@@ -811,11 +874,11 @@ func removeEmptyDirs(root string) int {
 	}
 	var removed int
 	var dirs []string
-	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	walkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if d.IsDir() && path != root {
+		if d.IsDir() {
 			dirs = append(dirs, path)
 		}
 		return nil
@@ -827,8 +890,9 @@ func removeEmptyDirs(root string) int {
 			continue
 		}
 		if len(entries) == 0 {
-			os.Remove(dirs[i])
-			removed++
+			if os.Remove(dirs[i]) == nil {
+				removed++
+			}
 		}
 	}
 	return removed

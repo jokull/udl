@@ -590,7 +590,7 @@ func isWithinPath(root, target string) (bool, error) {
 }
 
 // ensureLibraryPath validates that a file or directory path is within one of
-// the configured library roots.
+// the configured library roots, and not the root itself: callers delete it.
 func (s *Service) ensureLibraryPath(path string) error {
 	roots := []string{s.cfg.Library.Movies, s.cfg.Library.TV}
 	for _, root := range roots {
@@ -600,6 +600,9 @@ func (s *Service) ensureLibraryPath(path string) error {
 		ok, err := isWithinPath(root, path)
 		if err != nil {
 			continue
+		}
+		if ok && sameFile(root, path) {
+			return fmt.Errorf("path %q is a whole library, not a title's folder", path)
 		}
 		if ok {
 			return nil

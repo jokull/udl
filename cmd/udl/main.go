@@ -1,16 +1,19 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -555,7 +558,7 @@ var libraryImportCmd = &cobra.Command{
 var libraryCleanupCmd = &cobra.Command{
 	Use:   "cleanup",
 	Short: "Scan library for orphan files, misnamed files, and missing files",
-	Long:  "Dry-run by default. Use --rename --execute to fix misnamed files. Use --delete --execute to remove orphans.",
+	Long:  "Dry-run by default. Use --rename --execute to fix misnamed files. Use --delete --execute to remove orphans; for more than 10 it wants their number, with --confirm.",
 	RunE:  runLibraryCleanup,
 }
 
@@ -811,6 +814,10 @@ func init() {
 	libraryCleanupCmd.Flags().Bool("execute", false, "Actually apply changes (default is dry-run)")
 	libraryCleanupCmd.Flags().Bool("rename", false, "Fix misnamed files (requires --execute to apply)")
 	libraryCleanupCmd.Flags().Bool("delete", false, "Delete orphan files (requires --execute to apply)")
+	libraryCleanupCmd.Flags().Int("confirm", 0, "How many orphans --delete may remove, needed for more than 10")
+	for _, c := range []*cobra.Command{libraryCleanupCmd, libraryVerifyCmd} {
+		c.Flags().Bool("all", false, "List every orphan instead of a summary per folder")
+	}
 	libraryPruneIncompleteCmd.Flags().Bool("execute", false, "Actually remove directories (default is dry-run)")
 	libraryPruneCmd.Flags().Bool("unmonitored", false, "Prune files for unmonitored episodes")
 	libraryPruneCmd.Flags().Bool("execute", false, "Actually delete files (default is dry-run)")
@@ -4082,34 +4089,15 @@ func runLibraryCleanup(cmd *cobra.Command, args []string) error {
 		Delete:  del,
 		Execute: execute,
 	}
+	rpcArgs.Confirm, _ = cmd.Flags().GetInt("confirm")
+	all, _ := cmd.Flags().GetBool("all")
 	var reply daemon.LibraryCleanupReply
 	if err := client.Call("Service.LibraryCleanup", rpcArgs, &reply); err != nil {
 		return err
 	}
 
-	if len(reply.Findings) > 0 {
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "FINDING\tTYPE\tTITLE\tPATH")
-		for _, f := range reply.Findings {
-			path := f.FilePath
-			if f.Finding == "misnamed" && f.ExpectedPath != "" {
-				path = fmt.Sprintf("%s\n\t\t\t→ %s", f.FilePath, f.ExpectedPath)
-				if f.Renamed {
-					path += " (renamed)"
-				}
-			}
-			if f.Deleted {
-				path += " (deleted)"
-			}
-			if f.Finding == "missing" && execute {
-				path += " (reset to wanted)"
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", f.Finding, f.MediaType, f.Title, path)
-		}
-		if err := w.Flush(); err != nil {
-			return err
-		}
-		fmt.Println()
+	if err := printLibraryFindings(reply.Findings, all, execute); err != nil {
+		return err
 	}
 
 	ok := reply.Scanned - reply.Orphans - reply.Misnamed
@@ -4125,6 +4113,73 @@ func runLibraryCleanup(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println(strings.Join(parts, ", "))
 	return nil
+}
+
+// printLibraryFindings lists what a library check found. A long list of
+// orphans is shown per folder, unless all is set.
+func printLibraryFindings(findings []daemon.CleanupFinding, all, execute bool) error {
+	const manyOrphans = 20
+	type group struct {
+		name  string
+		files int
+		size  int64
+	}
+	groups := map[string]*group{}
+	var orphans int
+	for _, f := range findings {
+		if f.Finding != "orphan" {
+			continue
+		}
+		orphans++
+		key := f.MediaType + "/" + f.Folder
+		if groups[key] == nil {
+			groups[key] = &group{name: f.Folder}
+		}
+		groups[key].files++
+		groups[key].size += f.Size
+	}
+	summarize := !all && orphans > manyOrphans
+
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	header := false
+	for _, f := range findings {
+		if f.Finding == "orphan" && summarize {
+			continue
+		}
+		if !header {
+			fmt.Fprintln(w, "FINDING\tTYPE\tTITLE\tPATH")
+			header = true
+		}
+		path := f.FilePath
+		if f.Finding == "misnamed" && f.ExpectedPath != "" {
+			path = fmt.Sprintf("%s\n\t\t\t→ %s", f.FilePath, f.ExpectedPath)
+		}
+		switch {
+		case f.Renamed:
+			path += " (renamed)"
+		case f.Deleted:
+			path += " (deleted)"
+		case f.Finding == "missing" && execute:
+			path += " (reset to wanted)"
+		case f.Finding == "unlinked" && execute:
+			path += " (recorded again)"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", f.Finding, f.MediaType, f.Title, path)
+	}
+	if header {
+		fmt.Fprintln(w)
+	}
+	if summarize {
+		sorted := slices.SortedFunc(maps.Values(groups), func(a, b *group) int {
+			return cmp.Or(cmp.Compare(b.files, a.files), cmp.Compare(a.name, b.name))
+		})
+		fmt.Fprintln(w, "FILES UDL DOES NOT TRACK\tFILES\tSIZE")
+		for _, g := range sorted {
+			fmt.Fprintf(w, "%s\t%d\t%s\n", g.name, g.files, formatSize(g.size))
+		}
+		fmt.Fprintln(w, "\n(--all lists every file)")
+	}
+	return w.Flush()
 }
 
 func runLibraryPruneIncomplete(cmd *cobra.Command, args []string) error {
@@ -4206,20 +4261,9 @@ func runLibraryVerify(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	if len(reply.Findings) > 0 {
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "FINDING\tTYPE\tTITLE\tPATH")
-		for _, f := range reply.Findings {
-			path := f.FilePath
-			if f.Finding == "misnamed" && f.ExpectedPath != "" {
-				path = fmt.Sprintf("%s → %s", f.FilePath, f.ExpectedPath)
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", f.Finding, f.MediaType, f.Title, path)
-		}
-		if err := w.Flush(); err != nil {
-			return err
-		}
-		fmt.Println()
+	all, _ := cmd.Flags().GetBool("all")
+	if err := printLibraryFindings(reply.Findings, all, false); err != nil {
+		return err
 	}
 
 	fmt.Printf("%d orphans, %d misnamed, %d missing\n",
