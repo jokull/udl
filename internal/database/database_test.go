@@ -72,7 +72,8 @@ func TestAddAndListMovies(t *testing.T) {
 func TestWantedMovies(t *testing.T) {
 	db := mustOpen(t)
 
-	if _, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, "", ""); err != nil {
+	fightClub, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, "", "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.AddMovie(680, "tt0110912", "Pulp Fiction", 1994, "", ""); err != nil {
@@ -80,8 +81,7 @@ func TestWantedMovies(t *testing.T) {
 	}
 
 	// Update one to 'downloaded'.
-	movies, _ := db.ListMovies()
-	if err := db.UpdateMovieStatus(movies[0].ID, "downloaded", "1080p", "/movies/fight-club.mkv"); err != nil {
+	if err := db.UpdateMovieStatus(fightClub, "downloaded", "1080p", "/movies/fight-club.mkv"); err != nil {
 		t.Fatal(err)
 	}
 
