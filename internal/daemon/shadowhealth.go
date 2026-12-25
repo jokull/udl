@@ -34,8 +34,8 @@ const (
 	shadowReportStale = 3 * shadowfs.ReportEvery
 	// shadowErrorWindow is how far back read failures count as current.
 	shadowErrorWindow = 15 * time.Minute
-	// shadowManifestStale is the manifest age worth mentioning: the rebuild
-	// loop should never let one get this old.
+	// shadowManifestStale is how long without a rebuild is worth mentioning:
+	// the loop should never let it get this long.
 	shadowManifestStale = 2 * 24 * time.Hour
 )
 
@@ -129,37 +129,27 @@ func (s *Service) shadowChecks() []HealthCheck {
 	for i := range defs {
 		def := &defs[i]
 		checks = append(checks, shadowCheck(def, now))
-		if r, ok := s.shadowRebuilds.get(def.Name); ok && r.Err != "" {
-			checks = append(checks, HealthCheck{
-				Name:    "shadow-manifest:" + def.Name,
-				Status:  "warning",
-				Message: fmt.Sprintf("last rebuild %s ago failed: %s", roundAgo(now.Sub(r.At)), r.Err),
-			})
-		} else if built := servedManifestBuiltAt(def.Name); !built.IsZero() && now.Sub(built) > shadowManifestStale {
-			// The agent's report says which manifest it serves; parsing every
-			// manifest on each status call would cost megabytes per poll.
-			checks = append(checks, HealthCheck{
-				Name:    "shadow-manifest:" + def.Name,
-				Status:  "warning",
-				Message: fmt.Sprintf("serving a manifest built %s ago — new and removed titles are not being picked up", roundAgo(now.Sub(built))),
-			})
+		if r, ok := s.shadowRebuilds.get(def.Name); ok {
+			if msg := rebuildWarning(r, now); msg != "" {
+				checks = append(checks, HealthCheck{Name: "shadow-manifest:" + def.Name, Status: "warning", Message: msg})
+			}
 		}
 	}
 	return checks
 }
 
-// servedManifestBuiltAt is the build time of the manifest the agent serves,
-// or zero when it has no report.
-func servedManifestBuiltAt(name string) time.Time {
-	path, err := shadow.ReportPath(name)
-	if err != nil {
-		return time.Time{}
+// rebuildWarning says what is wrong with a shadow's last rebuild, or "". It goes
+// by when the friends were last checked, not by the manifest's age: a rebuild
+// that finds nothing new leaves the file alone, so a quiet library's is old.
+func rebuildWarning(r shadowRebuildResult, now time.Time) string {
+	age := now.Sub(r.At)
+	if r.Err != "" {
+		return fmt.Sprintf("last rebuild %s ago failed: %s", roundAgo(age), r.Err)
 	}
-	r, err := shadowfs.ReadReport(path)
-	if err != nil {
-		return time.Time{}
+	if age > shadowManifestStale {
+		return fmt.Sprintf("last rebuilt %s ago — new and removed titles are not being picked up", roundAgo(age))
 	}
-	return r.ManifestBuiltAt
+	return ""
 }
 
 // shadowCheck judges one agent's report.
