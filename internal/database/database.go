@@ -3,6 +3,7 @@ package database
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -877,6 +878,20 @@ func (db *DB) UpdateSeriesPoster(id int64, posterPath string) error {
 // History CRUD
 // ---------------------------------------------------------------------------
 
+// ImportedRelease returns the release a library file came from, or "" when UDL
+// did not download it. A finished item no longer carries its download, so the
+// history is where this is known.
+func (db *DB) ImportedRelease(mediaType string, mediaID int64) (string, error) {
+	var release sql.NullString
+	err := db.QueryRow(`SELECT source FROM history
+		WHERE media_type = ? AND media_id = ? AND event = 'completed'
+		ORDER BY id DESC LIMIT 1`, mediaType, mediaID).Scan(&release)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return release.String, err
+}
+
 // AddHistory records a history event for a media item.
 // event is one of "grabbed", "completed", "failed".
 func (db *DB) AddHistory(mediaType string, mediaID int64, title, event, source, quality string) error {
@@ -1028,7 +1043,7 @@ func (db *DB) ListHistory(limit int) ([]History, error) {
 		LEFT JOIN movies m ON h.media_type = 'movie' AND h.media_id = m.id
 		LEFT JOIN episodes e ON h.media_type = 'episode' AND h.media_id = e.id
 		LEFT JOIN series s ON e.series_id = s.id
-		ORDER BY h.created_at DESC LIMIT ?`, limit,
+		ORDER BY h.created_at DESC, h.id DESC LIMIT ?`, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -1078,7 +1093,7 @@ func (db *DB) ListHistoryFiltered(mediaType, event string, limit int) ([]History
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
 	}
-	query += " ORDER BY h.created_at DESC LIMIT ?"
+	query += " ORDER BY h.created_at DESC, h.id DESC LIMIT ?"
 	params = append(params, limit)
 
 	rows, err := db.Query(query, params...)
@@ -1116,7 +1131,7 @@ func (db *DB) ListHistoryForMedia(mediaType string, mediaID int64, limit int) ([
 		LEFT JOIN episodes e ON h.media_type = 'episode' AND h.media_id = e.id
 		LEFT JOIN series s ON e.series_id = s.id
 		WHERE h.media_type = ? AND h.media_id = ?
-		ORDER BY h.created_at DESC LIMIT ?`, mediaType, mediaID, limit)
+		ORDER BY h.created_at DESC, h.id DESC LIMIT ?`, mediaType, mediaID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1150,7 +1165,7 @@ func (db *DB) ListHistoryForSeries(seriesID int64, limit int) ([]History, error)
 		JOIN episodes e ON h.media_type = 'episode' AND h.media_id = e.id
 		JOIN series s ON e.series_id = s.id
 		WHERE e.series_id = ?
-		ORDER BY h.created_at DESC LIMIT ?`, seriesID, limit)
+		ORDER BY h.created_at DESC, h.id DESC LIMIT ?`, seriesID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1182,7 +1197,7 @@ func (db *DB) ListBlocklistForMedia(mediaType string, mediaID int64) ([]Blocklis
 		LEFT JOIN episodes e ON b.media_type = 'episode' AND b.media_id = e.id
 		LEFT JOIN series s ON e.series_id = s.id
 		WHERE b.media_type = ? AND b.media_id = ?
-		ORDER BY b.created_at DESC`, mediaType, mediaID)
+		ORDER BY b.created_at DESC, b.id DESC`, mediaType, mediaID)
 	if err != nil {
 		return nil, err
 	}
@@ -1332,7 +1347,7 @@ func (db *DB) ListBlocklist() ([]BlocklistEntry, error) {
 		LEFT JOIN movies m ON b.media_type = 'movie' AND b.media_id = m.id
 		LEFT JOIN episodes e ON b.media_type = 'episode' AND b.media_id = e.id
 		LEFT JOIN series s ON e.series_id = s.id
-		ORDER BY b.created_at DESC`,
+		ORDER BY b.created_at DESC, b.id DESC`,
 	)
 	if err != nil {
 		return nil, err

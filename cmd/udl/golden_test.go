@@ -51,7 +51,7 @@ var goldenCases = [][]string{
 	{"tv monitor 201", "tv monitor 201 -s 1 --off", "tv monitor 201 -s 0", "tv monitor 201 --latest", "tv monitor 201 --all", "tv monitor Show --none"},
 	{"tv profile 201", "tv profile 201 4k", "tv profile Show 720p -s 1 -e 2", "tv profile 201 default", "tv profile 201 bogus", "tv profile 201 -s 1", "tv profile 201 4k -e 1"},
 	{"tv delete 201", "tv delete 201 -s 0", "tv delete 201 -s 0 --execute", "tv episodes 201"},
-	{"tv delete 201 -e 1", "tv delete 201 -s 1 -e 1 --execute --search", "tv episodes 201"},
+	{"tv delete 201 -e 1", "tv delete 201 -s 1 -e 1 --execute --search", "tv episodes 201", "blocklist"},
 	{"tv remove 201", "tv list"},
 	{"tv refresh"},
 	{"queue", "queue pause", "queue resume", "queue log -n 3", "queue log Queued"},

@@ -91,9 +91,10 @@ TMDB ID  TITLE    YEAR  LANG  STATUS  QUALITY  ADDED       FILE
 105      Failed   2005  en    failed           <time>  
 
 $ udl blocklist
-ID  MEDIA      RELEASE                       CLASS    UNTIL      REASON            TIME
-1   movie:105  Failed.2005.1080p.WEB-DL-GRP  content  permanent  missing articles  <time>
-1 active block(s)
+ID  MEDIA      RELEASE                       CLASS    UNTIL      REASON                            TIME
+2   movie:102  Have.2002.1080p.WEB-DL-GRP    manual   permanent  manually deleted for re-download  <time>
+1   movie:105  Failed.2005.1080p.WEB-DL-GRP  content  permanent  missing articles                  <time>
+2 active block(s)
 
 $ udl movie remove 102 --keep-files
 removed: Have (2002) [tmdb=102]
@@ -147,11 +148,11 @@ episode:201:S01E02  Show S01E02  queued  0%
 
 history (last 5):
 EVENT      SOURCE                        TIME
-completed  Show.S00E01.1080p.WEB-DL-GRP  <time>
-grabbed    Show.S00E01.1080p.WEB-DL-GRP  <time>
+grabbed    Show.S01E02.1080p.WEB-DL-GRP  <time>
 completed  Show.S01E01.1080p.WEB-DL-GRP  <time>
 grabbed    Show.S01E01.1080p.WEB-DL-GRP  <time>
-grabbed    Show.S01E02.1080p.WEB-DL-GRP  <time>
+completed  Show.S00E01.1080p.WEB-DL-GRP  <time>
+grabbed    Show.S00E01.1080p.WEB-DL-GRP  <time>
 
 $ udl tv info Nothing
 Error: SeriesInfo: no series matching "Nothing"
@@ -336,6 +337,12 @@ S01E01  Pilot    <time>  [x]  wanted                                            
 S01E02  Second   <time>  [x]  queued                   Show.S01E02.1080p.WEB-DL-GRP               -
 S02E01  Return   <time>  [x]  wanted                                                              -
 
+$ udl blocklist
+ID  MEDIA               RELEASE                       CLASS    UNTIL      REASON                            TIME
+2   episode:201:S01E01  Show.S01E01.1080p.WEB-DL-GRP  manual   permanent  manually deleted for re-download  <time>
+1   movie:105           Failed.2005.1080p.WEB-DL-GRP  content  permanent  missing articles                  <time>
+2 active block(s)
+
 $ udl tv remove 201
 removed: Show (2010) [tmdb=201] (and all episodes)
 
@@ -425,28 +432,28 @@ episode:201:S01E02  Show S01E02    failed  0%        5.0 GB  cleared by user
 
 $ udl history
 ID                  TITLE                         EVENT      QUALITY      SOURCE                        TIME
-movie:102           Have.2002.1080p.WEB-DL-GRP    grabbed    WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
-movie:102           Have (2002)                   completed  WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
-movie:104           Queued.2004.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Queued.2004.1080p.WEB-DL-GRP  <time>
-movie:105           Failed.2005.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Failed.2005.1080p.WEB-DL-GRP  <time>
-movie:105           Failed (2005)                 failed                  Failed.2005.1080p.WEB-DL-GRP  <time>
-episode:201:S00E01  Show.S00E01.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S00E01.1080p.WEB-DL-GRP  <time>
-episode:201:S00E01  Show S00E01                   completed  WEBDL-1080p  Show.S00E01.1080p.WEB-DL-GRP  <time>
-episode:201:S01E01  Show.S01E01.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
-episode:201:S01E01  Show S01E01                   completed  WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
 episode:201:S01E02  Show.S01E02.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S01E02.1080p.WEB-DL-GRP  <time>
+episode:201:S01E01  Show S01E01                   completed  WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
+episode:201:S01E01  Show.S01E01.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
+episode:201:S00E01  Show S00E01                   completed  WEBDL-1080p  Show.S00E01.1080p.WEB-DL-GRP  <time>
+episode:201:S00E01  Show.S00E01.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S00E01.1080p.WEB-DL-GRP  <time>
+movie:105           Failed (2005)                 failed                  Failed.2005.1080p.WEB-DL-GRP  <time>
+movie:105           Failed.2005.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Failed.2005.1080p.WEB-DL-GRP  <time>
+movie:104           Queued.2004.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Queued.2004.1080p.WEB-DL-GRP  <time>
+movie:102           Have (2002)                   completed  WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
+movie:102           Have.2002.1080p.WEB-DL-GRP    grabbed    WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
 
 $ udl history --type movie
 ID         TITLE                         EVENT      QUALITY      SOURCE                        TIME
-movie:102  Have (2002)                   completed  WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
-movie:102  Have.2002.1080p.WEB-DL-GRP    grabbed    WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
-movie:104  Queued.2004.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Queued.2004.1080p.WEB-DL-GRP  <time>
 movie:105  Failed (2005)                 failed                  Failed.2005.1080p.WEB-DL-GRP  <time>
 movie:105  Failed.2005.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Failed.2005.1080p.WEB-DL-GRP  <time>
+movie:104  Queued.2004.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Queued.2004.1080p.WEB-DL-GRP  <time>
+movie:102  Have (2002)                   completed  WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
+movie:102  Have.2002.1080p.WEB-DL-GRP    grabbed    WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
 
 $ udl history --event completed --limit 1
-ID         TITLE        EVENT      QUALITY      SOURCE                      TIME
-movie:102  Have (2002)  completed  WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP  <time>
+ID                  TITLE        EVENT      QUALITY      SOURCE                        TIME
+episode:201:S01E01  Show S01E01  completed  WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
 
 $ udl history --tmdb 102
 ID         TITLE                       EVENT      QUALITY      SOURCE                      TIME

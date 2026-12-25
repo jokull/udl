@@ -1134,10 +1134,7 @@ func (s *Service) MovieDelete(args *MovieDeleteArgs, reply *MovieDeleteReply) er
 
 		// Blocklist old NZB if present, then re-search.
 		if args.Search {
-			if movie.NzbName.Valid && movie.NzbName.String != "" {
-				s.db.AddBlocklist("movie", movie.ID, movie.NzbName.String, "manually deleted for re-download", failure.Manual)
-				s.log.Info("MovieDelete: blocklisted release", "name", movie.NzbName.String)
-			}
+			s.blockImported("movie", movie.ID)
 			s.retryMedia("movie", movie.ID)
 		}
 
@@ -1147,6 +1144,19 @@ func (s *Service) MovieDelete(args *MovieDeleteArgs, reply *MovieDeleteReply) er
 	}
 
 	return nil
+}
+
+// blockImported keeps a deleted file's release from being downloaded again.
+func (s *Service) blockImported(category string, id int64) {
+	release, err := s.db.ImportedRelease(category, id)
+	if err == nil && release != "" {
+		err = s.db.AddBlocklist(category, id, release, "manually deleted for re-download", failure.Manual)
+	}
+	if err != nil {
+		s.log.Warn("could not block the deleted release", "category", category, "id", id, "error", err)
+		return
+	}
+	s.log.Info("blocked the deleted release", "release", release)
 }
 
 // Wanted returns all wanted movies and episodes.
@@ -2622,10 +2632,7 @@ func (s *Service) TVDelete(args *TVDeleteArgs, reply *TVDeleteReply) error {
 
 			// Blocklist old NZB and re-search if requested.
 			if args.Search && item.Deleted {
-				if ep.NzbName.Valid && ep.NzbName.String != "" {
-					s.db.AddBlocklist("episode", ep.ID, ep.NzbName.String, "manually deleted for re-download", failure.Manual)
-					s.log.Info("TVDelete: blocklisted release", "name", ep.NzbName.String)
-				}
+				s.blockImported("episode", ep.ID)
 				s.retryMedia("episode", ep.ID)
 			}
 		}
