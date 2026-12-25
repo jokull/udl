@@ -8,7 +8,7 @@ This section is authoritative for reliability hardening work in pre-beta.
 
 1. Control-plane correctness
    - Queue pause/resume must be real (no-op RPC removed).
-   - State-changing RPC operations must fail loudly on persistence errors.
+   - State-changing RPC/web operations must fail loudly on persistence errors.
 
 2. Safer destructive operations
    - Any delete operation that touches media files must verify target paths are inside configured library roots.

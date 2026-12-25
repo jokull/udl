@@ -127,7 +127,7 @@ var crashScenarios = map[string]func(t *testing.T, w *crashWorld){
 }
 
 func (w *crashWorld) movie(t *testing.T) {
-	id, err := w.db.AddMovie(1, "tt1", "Crash Movie", 2024, "")
+	id, err := w.db.AddMovie(1, "tt1", "Crash Movie", 2024, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func (w *crashWorld) usenetMovie(t *testing.T, ext string) {
 }
 
 func (w *crashWorld) usenetEpisode(t *testing.T) {
-	sid, err := w.db.AddSeries(2, 3, "tt2", "Crash Show", 2024, "")
+	sid, err := w.db.AddSeries(2, 3, "tt2", "Crash Show", 2024, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,7 @@ const anyNum = database.AnyNumber
 
 func profileTestSeries(t *testing.T, db *database.DB) int64 {
 	t.Helper()
-	id, err := db.AddSeries(224377, 1, "", "Harry Potter", 2026, "")
+	id, err := db.AddSeries(224377, 1, "", "Harry Potter", 2026, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func setProfile(t *testing.T, s *Service, season, episode int, profile string) S
 func TestMostSpecificProfileWins(t *testing.T) {
 	s, db := grabTestService(t)
 	id := profileTestSeries(t, db)
-	other, _ := db.AddSeries(2, 2, "", "Other", 2020, "")
+	other, _ := db.AddSeries(2, 2, "", "Other", 2020, "", "")
 	setProfile(t, s, anyNum, anyNum, "4k-only")
 	setProfile(t, s, 2, anyNum, "720p")
 	setProfile(t, s, 1, 2, "remux")

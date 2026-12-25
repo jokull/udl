@@ -42,7 +42,7 @@ func TestStatusOnlyChangesInLifecycle(t *testing.T) {
 func lifecycleMovie(t *testing.T) (*DB, int64) {
 	t.Helper()
 	db := mustOpen(t)
-	id, err := db.AddMovie(1, "tt1", "Movie", 2024, "")
+	id, err := db.AddMovie(1, "tt1", "Movie", 2024, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

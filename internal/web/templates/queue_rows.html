@@ -1,0 +1,24 @@
+{{define "queue_rows.html"}}
+<table>
+  <tr><th>Title</th><th>Status</th><th>Source</th><th>Progress</th><th>Size</th><th></th></tr>
+  {{range .Items}}
+  <tr>
+    <td>
+      {{$url := mediaURL .Category .MediaID .SeriesID}}{{if $url}}<a href="{{$url}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}
+      {{if .TmdbID}}<a class="ext" href="{{tmdbURL .Category .TmdbID}}" target="_blank" rel="noopener">tmdb</a>{{end}}
+    </td>
+    <td><span class="status {{statusClass .Status}}">{{.Status}}</span></td>
+    <td class="small">{{fmtSource .Source .NzbName .NzbURL}}</td>
+    <td>
+      <div class="progress-bar"><div class="progress-fill{{if eq .Status "post_processing"}} post-processing{{end}}" style="width:{{fmtProgress .Progress}}"></div></div>
+      {{fmtProgress .Progress}}{{if eq .Status "downloading"}}{{with fmtSpeed (speed $.Speeds .Category .MediaID)}} <span class="muted">{{.}}</span>{{end}}{{end}}{{if and (eq .Status "post_processing") .ErrorMsg.Valid}} {{.ErrorMsg.String}}{{end}}
+    </td>
+    <td>{{fmtNullBytes .SizeBytes}}</td>
+    <td>{{if eq .Category "movie"}}<button hx-post="/queue/evict/movie/{{.MediaID}}" hx-target="closest tr" hx-swap="delete" hx-confirm="Delete movie from library?">delete</button>{{else}}<button hx-post="/queue/evict/episode/{{.MediaID}}" hx-target="closest tr" hx-swap="delete" hx-confirm="Unmonitor this episode?">unmonitor</button>{{end}}</td>
+  </tr>
+  {{end}}
+  {{if not .Items}}
+  <tr><td colspan="6" class="muted">No active downloads.</td></tr>
+  {{end}}
+</table>
+{{end}}

@@ -126,7 +126,7 @@ func TestFailedPlexDownloadDoesNotPolluteBlocklist(t *testing.T) {
 	}
 	defer db.Close()
 
-	movieID, err := db.AddMovie(66666, "tt6666666", "Polluted", 2020, "")
+	movieID, err := db.AddMovie(66666, "tt6666666", "Polluted", 2020, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

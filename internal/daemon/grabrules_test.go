@@ -49,7 +49,7 @@ func grabTestService(t *testing.T) (*Service, *database.DB) {
 func TestLLMOnlySeesReleasesThatMayBeGrabbed(t *testing.T) {
 	s, db := grabTestService(t)
 	prompt := fakeLLM(t, s)
-	id, _ := db.AddMovie(1, "tt1", "Test Movie", 2024, "")
+	id, _ := db.AddMovie(1, "tt1", "Test Movie", 2024, "", "")
 
 	ok, err := s.GrabBest(scoredTitles(s,
 		"Test.Movie.2024.2160p.WEB-DL.H265-HUGE",
@@ -80,7 +80,7 @@ func TestPlexCopiesAboveTheProfileAreNotTaken(t *testing.T) {
 
 func TestExistingQualityNeedsAFile(t *testing.T) {
 	_, db := grabTestService(t)
-	id, _ := db.AddMovie(1, "tt1", "Test Movie", 2024, "")
+	id, _ := db.AddMovie(1, "tt1", "Test Movie", 2024, "", "")
 	if _, err := db.Exec(`UPDATE movies SET quality = 'WEBDL-1080p' WHERE id = ?`, id); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,77 @@
+{{template "layout" .}}
+
+{{define "title"}} — Queue{{end}}
+
+{{define "content"}}
+<div style="display:flex;align-items:center;gap:1em;margin-bottom:0.5em">
+  <h1 style="margin:0">Queue</h1>
+  <span id="pause-toggle">
+    {{if .Paused}}
+    <button hx-post="/queue/resume" hx-swap="outerHTML" hx-target="#pause-toggle">Resume</button> <span class="status failed">PAUSED</span>
+    {{else}}
+    <button hx-post="/queue/pause" hx-swap="outerHTML" hx-target="#pause-toggle">Pause</button>
+    {{end}}
+  </span>
+  <button hx-post="/queue/clear" hx-confirm="Clear all queued downloads?" hx-swap="none"
+    onclick="setTimeout(()=>location.reload(),500)">Clear</button>
+  <span class="small muted">
+    {{if .FreeDisk}}Free: {{fmtBytes .FreeDisk}}{{end}}
+    {{if .QueueSize}} · Queued: {{fmtBytes .QueueSize}}{{end}}
+  </span>
+</div>
+
+{{if .Queue}}
+<div hx-ext="sse" sse-connect="/sse/queue" sse-swap="queue">
+<table>
+  <tr><th>Title</th><th>Status</th><th>Source</th><th>Progress</th><th>Size</th><th></th></tr>
+  {{range .Queue}}
+  <tr>
+    <td>
+      {{$url := mediaURL .Category .MediaID .SeriesID}}{{if $url}}<a href="{{$url}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}
+      {{if .TmdbID}}<a class="ext" href="{{tmdbURL .Category .TmdbID}}" target="_blank" rel="noopener">tmdb</a>{{end}}
+    </td>
+    <td><span class="status {{statusClass .Status}}">{{.Status}}</span></td>
+    <td class="small">{{fmtSource .Source .NzbName .NzbURL}}</td>
+    <td>
+      <div class="progress-bar"><div class="progress-fill{{if eq .Status "post_processing"}} post-processing{{end}}" style="width:{{fmtProgress .Progress}}"></div></div>
+      {{fmtProgress .Progress}}{{if and (eq .Status "post_processing") .ErrorMsg.Valid}} {{.ErrorMsg.String}}{{end}}
+    </td>
+    <td>{{fmtNullBytes .SizeBytes}}</td>
+    <td>{{if eq .Category "movie"}}<button hx-post="/queue/evict/movie/{{.MediaID}}" hx-target="closest tr" hx-swap="delete" hx-confirm="Delete movie from library?">delete</button>{{else}}<button hx-post="/queue/evict/episode/{{.MediaID}}" hx-target="closest tr" hx-swap="delete" hx-confirm="Unmonitor this episode?">unmonitor</button>{{end}}</td>
+  </tr>
+  {{end}}
+</table>
+</div>
+{{end}}
+
+{{if .Failed}}
+<h2>Failed</h2>
+<table class="failed-table">
+  <colgroup>
+    <col style="width:30%">
+    <col style="width:40%">
+    <col style="width:12%">
+    <col style="width:18%">
+  </colgroup>
+  <tr><th>Title</th><th>Error</th><th>Added</th><th></th></tr>
+  {{range .Failed}}
+  <tr>
+    <td>
+      {{$url := mediaURL .Category .MediaID .SeriesID}}{{if $url}}<a href="{{$url}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}
+      {{if .TmdbID}}<a class="ext" href="{{tmdbURL .Category .TmdbID}}" target="_blank" rel="noopener">tmdb</a>{{end}}
+    </td>
+    <td class="small"><span class="error-truncate" onclick="this.classList.toggle('expanded')">{{nullable .ErrorMsg}}</span></td>
+    <td class="small">{{fmtNullTimeStr .AddedAt}}</td>
+    <td>
+      <button hx-post="/queue/retry/{{.Category}}/{{.MediaID}}" hx-swap="outerHTML" hx-target="closest tr" hx-confirm="Re-search indexers for a different release?">re-search</button>
+      {{if eq .Category "movie"}}<button hx-post="/queue/evict/movie/{{.MediaID}}" hx-target="closest tr" hx-swap="delete" hx-confirm="Delete movie from library?">delete</button>{{else}}<button hx-post="/queue/evict/episode/{{.MediaID}}" hx-target="closest tr" hx-swap="delete" hx-confirm="Unmonitor this episode?">unmonitor</button>{{end}}
+    </td>
+  </tr>
+  {{end}}
+</table>
+{{end}}
+
+{{if and (not .Queue) (not .Failed)}}
+<p class="muted">Queue is empty.</p>
+{{end}}
+{{end}}

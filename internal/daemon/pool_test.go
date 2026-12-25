@@ -86,7 +86,7 @@ func TestDownloadWorkerPool_Parallelism(t *testing.T) {
 	// Enqueue 3 distinct movies.
 	var ids []int64
 	for i := 0; i < 3; i++ {
-		id, err := db.AddMovie(10000+i, fmt.Sprintf("tt%07d", 10000+i), fmt.Sprintf("Pool Movie %d", i), 2024, "")
+		id, err := db.AddMovie(10000+i, fmt.Sprintf("tt%07d", 10000+i), fmt.Sprintf("Pool Movie %d", i), 2024, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,7 +156,7 @@ func TestDownloadWorkerPool_InFlightDedupe(t *testing.T) {
 	defer cancel()
 	d.Start(ctx)
 
-	movieID, err := db.AddMovie(12345, "tt9999999", "In Flight Movie", 2024, "")
+	movieID, err := db.AddMovie(12345, "tt9999999", "In Flight Movie", 2024, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

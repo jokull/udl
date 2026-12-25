@@ -46,10 +46,10 @@ func TestForeignKeys(t *testing.T) {
 func TestAddAndListMovies(t *testing.T) {
 	db := mustOpen(t)
 
-	if _, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, ""); err != nil {
+	if _, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.AddMovie(680, "tt0110912", "Pulp Fiction", 1994, ""); err != nil {
+	if _, err := db.AddMovie(680, "tt0110912", "Pulp Fiction", 1994, "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -72,10 +72,10 @@ func TestAddAndListMovies(t *testing.T) {
 func TestWantedMovies(t *testing.T) {
 	db := mustOpen(t)
 
-	if _, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, ""); err != nil {
+	if _, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.AddMovie(680, "tt0110912", "Pulp Fiction", 1994, ""); err != nil {
+	if _, err := db.AddMovie(680, "tt0110912", "Pulp Fiction", 1994, "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -100,7 +100,7 @@ func TestWantedMovies(t *testing.T) {
 func TestUpdateMovieStatus(t *testing.T) {
 	db := mustOpen(t)
 
-	if _, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, ""); err != nil {
+	if _, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	movies, _ := db.ListMovies()
@@ -126,7 +126,7 @@ func TestUpdateMovieStatus(t *testing.T) {
 func TestMediaStatusTransitionValidation(t *testing.T) {
 	db := mustOpen(t)
 
-	id, err := db.AddMovie(551, "tt0137524", "Transition Test", 2000, "")
+	id, err := db.AddMovie(551, "tt0137524", "Transition Test", 2000, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestMediaStatusTransitionValidation(t *testing.T) {
 func TestShadowTransitions(t *testing.T) {
 	db := mustOpen(t)
 
-	id, err := db.AddMovie(552, "tt0137525", "Shadow Test", 2001, "")
+	id, err := db.AddMovie(552, "tt0137525", "Shadow Test", 2001, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestShadowTransitions(t *testing.T) {
 func TestAddAndListSeries(t *testing.T) {
 	db := mustOpen(t)
 
-	if _, err := db.AddSeries(1399, 121361, "tt0944947", "Game of Thrones", 2011, ""); err != nil {
+	if _, err := db.AddSeries(1399, 121361, "tt0944947", "Game of Thrones", 2011, "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -202,7 +202,7 @@ func TestAddAndListSeries(t *testing.T) {
 func TestAddEpisodeAndWantedEpisodes(t *testing.T) {
 	db := mustOpen(t)
 
-	if _, err := db.AddSeries(1399, 121361, "tt0944947", "Game of Thrones", 2011, ""); err != nil {
+	if _, err := db.AddSeries(1399, 121361, "tt0944947", "Game of Thrones", 2011, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	series, _ := db.ListSeries()
@@ -240,11 +240,11 @@ func TestAddEpisodeAndWantedEpisodes(t *testing.T) {
 func TestDuplicateTmdbID(t *testing.T) {
 	db := mustOpen(t)
 
-	if _, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, ""); err != nil {
+	if _, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	// Adding the same tmdb_id again should fail due to UNIQUE constraint.
-	_, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, "")
+	_, err := db.AddMovie(550, "tt0137523", "Fight Club", 1999, "", "")
 	if err == nil {
 		t.Fatal("expected error for duplicate tmdb_id, got nil")
 	}
@@ -253,7 +253,7 @@ func TestDuplicateTmdbID(t *testing.T) {
 func TestEpisodeUniqueConstraint(t *testing.T) {
 	db := mustOpen(t)
 
-	if _, err := db.AddSeries(1399, 121361, "tt0944947", "Game of Thrones", 2011, ""); err != nil {
+	if _, err := db.AddSeries(1399, 121361, "tt0944947", "Game of Thrones", 2011, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	series, _ := db.ListSeries()
@@ -271,7 +271,7 @@ func TestEpisodeUniqueConstraint(t *testing.T) {
 
 func TestUpsertEpisodeFillsOnlyBlankMetadata(t *testing.T) {
 	db := mustOpen(t)
-	sid, err := db.AddSeries(291431, 453660, "tt33248156", "The Celebrity Traitors", 2025, "en")
+	sid, err := db.AddSeries(291431, 453660, "tt33248156", "The Celebrity Traitors", 2025, "en", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestFindMovieByTmdbID(t *testing.T) {
 	}
 
 	// Add a movie and find it.
-	db.AddMovie(12345, "tt1234567", "Test Movie", 2024, "")
+	db.AddMovie(12345, "tt1234567", "Test Movie", 2024, "", "")
 	m, err = db.FindMovieByTmdbID(12345)
 	if err != nil {
 		t.Fatal(err)
@@ -351,7 +351,7 @@ func TestFindSeriesByTmdbID(t *testing.T) {
 		t.Fatal("expected nil for non-existent tmdb_id")
 	}
 
-	db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "")
+	db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "", "")
 	s, err = db.FindSeriesByTmdbID(9999)
 	if err != nil {
 		t.Fatal(err)
@@ -364,7 +364,7 @@ func TestFindSeriesByTmdbID(t *testing.T) {
 func TestFindEpisode(t *testing.T) {
 	db := mustOpen(t)
 
-	sid, _ := db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "")
+	sid, _ := db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "", "")
 	db.AddEpisode(sid, 1, 3, "Episode Three", "2023-03-01")
 
 	// Not found.
@@ -395,9 +395,9 @@ func TestFindEpisode(t *testing.T) {
 func TestAllMovieFilePaths(t *testing.T) {
 	db := mustOpen(t)
 
-	id1, _ := db.AddMovie(111, "tt0000111", "Movie One", 2020, "")
-	id2, _ := db.AddMovie(222, "tt0000222", "Movie Two", 2021, "")
-	db.AddMovie(333, "tt0000333", "Movie Three", 2022, "") // no file_path
+	id1, _ := db.AddMovie(111, "tt0000111", "Movie One", 2020, "", "")
+	id2, _ := db.AddMovie(222, "tt0000222", "Movie Two", 2021, "", "")
+	db.AddMovie(333, "tt0000333", "Movie Three", 2022, "", "") // no file_path
 
 	db.UpdateMovieStatus(id1, "downloaded", "WEBDL-1080p", "/movies/one.mkv")
 	db.UpdateMovieStatus(id2, "downloaded", "Bluray-1080p", "/movies/two.mkv")
@@ -417,7 +417,7 @@ func TestAllMovieFilePaths(t *testing.T) {
 func TestAllEpisodeFilePaths(t *testing.T) {
 	db := mustOpen(t)
 
-	sid, _ := db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "")
+	sid, _ := db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "", "")
 	db.AddEpisode(sid, 1, 1, "Ep1", "2023-01-01")
 	db.AddEpisode(sid, 1, 2, "Ep2", "2023-01-08")
 
@@ -465,7 +465,7 @@ func TestHistoryEventCount(t *testing.T) {
 	}
 
 	// Events on other media do not leak in.
-	movieID, _ := db.AddMovie(550, "tt0137523", "Fight Club", 1999, "")
+	movieID, _ := db.AddMovie(550, "tt0137523", "Fight Club", 1999, "", "")
 	if err := db.AddHistory("movie", movieID, "Fight Club", "deleted", "manual", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestHistoryEventCount(t *testing.T) {
 
 func TestDownloadedEpisodesFields(t *testing.T) {
 	db := mustOpen(t)
-	sid, _ := db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "")
+	sid, _ := db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "", "")
 	db.AddEpisode(sid, 1, 1, "Ep1", "2023-01-01")
 	db.AddEpisode(sid, 1, 2, "Ep2", "2023-01-08")
 	db.SetSeasonMonitored(sid, 1, false)
@@ -537,7 +537,7 @@ func TestDownloadedEpisodesFields(t *testing.T) {
 
 func addTestSeriesWithEpisode(t *testing.T, db *DB) int64 {
 	t.Helper()
-	sid, err := db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "")
+	sid, err := db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "", "")
 	if err != nil {
 		t.Fatalf("AddSeries: %v", err)
 	}
@@ -694,7 +694,7 @@ func TestMarkGrabLimitReached(t *testing.T) {
 
 func TestSearchableEpisodesGrabCooldown(t *testing.T) {
 	db := mustOpen(t)
-	sid, err := db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "")
+	sid, err := db.AddSeries(9999, 5555, "tt9999999", "Test Series", 2023, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

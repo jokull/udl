@@ -20,6 +20,7 @@ type Config struct {
 	TMDB     TMDBConfig    `toml:"tmdb"`
 	Plex     PlexConfig    `toml:"plex"`
 	Seerr    SeerrConfig   `toml:"seerr"`
+	Web      WebConfig     `toml:"web"`
 	Daemon   DaemonConfig  `toml:"daemon"`
 	Prefs    quality.Prefs `toml:"-"` // populated after parsing from Quality strings
 }
@@ -121,6 +122,13 @@ type SeerrConfig struct {
 	APIKey string `toml:"api_key"`
 }
 
+// WebConfig holds optional web interface settings.
+// The HTTP server only starts when Port > 0.
+type WebConfig struct {
+	Port int    `toml:"port"` // 0 = disabled (default)
+	Bind string `toml:"bind"` // default "127.0.0.1"
+}
+
 // DaemonConfig holds daemon-level performance tuning.
 type DaemonConfig struct {
 	SearchConcurrency int `toml:"search_concurrency"` // default 3
@@ -208,6 +216,9 @@ func LoadFrom(path string) (*Config, error) {
 	}
 
 	// Default web bind address.
+	if cfg.Web.Bind == "" {
+		cfg.Web.Bind = "127.0.0.1"
+	}
 	if cfg.Daemon.SearchConcurrency <= 0 {
 		cfg.Daemon.SearchConcurrency = 3
 	}

@@ -1973,6 +1973,9 @@ func runConfigShow(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(w, "Incomplete\t%s\n", reply.IncompletePath)
 	fmt.Fprintf(w, "Plex\t%v\n", reply.PlexEnabled)
 	fmt.Fprintf(w, "Seerr\t%v\n", reply.SeerrEnabled)
+	if reply.WebPort > 0 {
+		fmt.Fprintf(w, "Web Port\t%d\n", reply.WebPort)
+	}
 	return w.Flush()
 }
 
@@ -4375,6 +4378,11 @@ apikey = ""
 # https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/
 # [plex]
 # token = ""
+
+# ── Optional: Web UI ──
+# [web]
+# port = 9876   # 0 = disabled (default)
+# bind = "127.0.0.1"
 
 # ── Optional: Usenet retention ──
 # [usenet]
