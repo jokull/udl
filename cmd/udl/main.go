@@ -495,11 +495,8 @@ var shadowEnableCmd = &cobra.Command{
 		"shadow's mount path when the machine boots, restarting it if it crashes. The\n" +
 		"mount survives reboots. Uses sudo for the install; remove with 'udl shadow\n" +
 		"disable <name>'.\n\n" +
-		"Installing or reinstalling restarts the serve daemon. Its NFS file handles\n" +
-		"live only in that process's memory, so every handle a client already holds\n" +
-		"becomes stale and anything streaming from the mount fails. Check that nothing\n" +
-		"is playing from it first ('./scripts/deploy.sh status' reports this in a\n" +
-		"checkout; docs/nfs-sharp-edges.md explains the mechanism).",
+		"Reinstalling unmounts the shadow for a moment, so check that nothing is playing\n" +
+		"from it first ('./scripts/deploy.sh status' reports this in a checkout).",
 	Args:         cobra.ExactArgs(1),
 	RunE:         runShadowEnable,
 	SilenceUsage: true,
@@ -2541,6 +2538,9 @@ func runShadowManifest(cmd *cobra.Command, args []string) error {
 }
 
 func runShadowMount(cmd *cobra.Command, args []string) error {
+	if daemon, _ := cmd.Flags().GetBool("daemon"); daemon {
+		return runShadowAgent(cmd, args[0])
+	}
 	defs, err := shadow.Load()
 	if err != nil {
 		return err
@@ -2563,7 +2563,6 @@ func runShadowMount(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("shadow %s (%s): %d items, %s\n", def.Name, m.Type, len(m.Items), formatSize(totalSize))
 
-	daemon, _ := cmd.Flags().GetBool("daemon")
 	// Resolve the real mountpoint (following symlinks like media/dubbed-tv).
 	// A mount whose server died (Ctrl-C'd foreground process, crash) becomes
 	// an orphan: every stat/readdir hangs on RPC timeouts. Only the mount
@@ -2572,9 +2571,7 @@ func runShadowMount(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("check mount table: %w", err)
 	}
-	// The daemon never mounts (automount owns the mountpoint), so it serves
-	// even when something is already mounted there.
-	if mounted && !daemon {
+	if mounted {
 		return fmt.Errorf("%s is already mounted — unmount it first ('udl shadow unmount %s' or 'sudo umount -f %s')", real, def.Name, real)
 	}
 
@@ -2586,40 +2583,37 @@ func runShadowMount(cmd *cobra.Command, args []string) error {
 	// One-time move of existing local files into the upper layer so the mount
 	// point can be taken over without losing the user's own files. The upper
 	// dir is created only after the move decision so a fresh run never skips
-	// it. In daemon mode none of this runs: the mountpoint is an autofs
-	// trigger, and even stat'ing it makes automountd try to mount against a
-	// server that is not up yet — a self-inflicted hang.
+	// it.
 	moved := false
-	if !daemon {
-		if st, err := os.Stat(real); err == nil && st.IsDir() && !dirEmpty(real) {
-			if _, uerr := os.Stat(upper); os.IsNotExist(uerr) || (uerr == nil && dirEmpty(upper)) {
-				if uerr == nil {
-					if err := os.Remove(upper); err != nil {
-						return fmt.Errorf("remove stale %s: %w", upper, err)
-					}
+	if st, err := os.Stat(real); err == nil && st.IsDir() && !dirEmpty(real) {
+		if _, uerr := os.Stat(upper); os.IsNotExist(uerr) || (uerr == nil && dirEmpty(upper)) {
+			if uerr == nil {
+				if err := os.Remove(upper); err != nil {
+					return fmt.Errorf("remove stale %s: %w", upper, err)
 				}
-				fmt.Printf("  moving local files: %s -> %s\n", real, upper)
-				if err := os.Rename(real, upper); err != nil {
-					return fmt.Errorf("move %s to %s: %w", real, upper, err)
-				}
-				moved = true
-			} else {
-				fmt.Printf("  note: %s still has files and %s exists — those files are hidden by the mount\n", real, upper)
 			}
-		}
-		if err := os.MkdirAll(real, 0o755); err != nil {
-			return err
+			fmt.Printf("  moving local files: %s -> %s\n", real, upper)
+			if err := os.Rename(real, upper); err != nil {
+				return fmt.Errorf("move %s to %s: %w", real, upper, err)
+			}
+			moved = true
+		} else {
+			fmt.Printf("  note: %s still has files and %s exists — those files are hidden by the mount\n", real, upper)
 		}
 	}
-	// The upper layer is a real directory in both modes: ensure it exists so
-	// the union has a home for locally downloaded files. The mountpoint
-	// itself is never touched in daemon mode (autofs/mount owns it).
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(upper, 0o755); err != nil {
 		return err
 	}
 	fmt.Printf("  upper layer: %s\n", upper)
 
 	cacheDir, err := shadow.CacheDir(def.Name)
+	if err != nil {
+		return err
+	}
+	statePath, err := shadow.HandlesPath(def.Name)
 	if err != nil {
 		return err
 	}
@@ -2648,98 +2642,63 @@ func runShadowMount(cmd *cobra.Command, args []string) error {
 	// the mount would deadlock.
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- shadowfs.Serve(ln, fs)
+		serveErr <- shadowfs.Serve(ln, fs, statePath)
 	}()
 
 	ctx, cancel := context.WithTimeout(cmd.Context(), 120*time.Second)
 	defer cancel()
-	mountReady := false
-	if daemon {
-		// The agent runs in the user's session, which macOS System Policy
-		// approves for mounts — unlike launchd system daemons. Mount via
-		// passwordless sudo (one-time /etc/sudoers.d rule) so the mount
-		// comes up at login and survives restarts.
-		//
-		// macOS 26's System Policy intermittently STALLS mount_nfs for
-		// launchd-spawned processes (deny(4) — a hang, not an error), so
-		// each attempt is bounded and retried; a mount made by any approved
-		// process survives agent restarts, and the fallback is mounting from
-		// a terminal once.
-		// A mount already in place belongs to an earlier server process:
-		// this one just bound the shadow's port, so no other server is
-		// running. Its file handles lived in that process's memory, so the
-		// kernel's root handle is unknown here and every lookup fails —
-		// reusing it left all three shadows dead after a restart
-		// (2026-10-24). Replace it.
-		if already, _ := isMounted(real); already {
-			fmt.Printf("  replacing stale mount at %s (left by a previous server)\n", real)
-			if out, err := unmountShadow(cmd.Context(), real); err != nil {
-				fmt.Printf("  stale unmount failed: %v %s\n", err, out)
+	opts := fmt.Sprintf("port=%d,mountport=%d,vers=3,nolocks,resvport", tcpAddr.Port, tcpAddr.Port)
+	fmt.Printf("  mounting: sudo mount -o %s -t nfs 127.0.0.1:/ %s\n", opts, real)
+	fmt.Println("  (enter your password when prompted)")
+	mnt := exec.CommandContext(ctx, "sudo", "mount", "-o", opts, "-t", "nfs", "127.0.0.1:/", real)
+	mnt.Stdin, mnt.Stdout, mnt.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := mnt.Run(); err != nil {
+		ln.Close()
+		if moved {
+			// macOS filesystem events (Spotlight) may briefly hold the
+			// moved dirs, so retry; fall back to per-entry moves.
+			fmt.Printf("restoring local files: %s -> %s\n", upper, real)
+			var rerr error
+			for range 10 {
+				if rerr = os.Rename(upper, real); rerr == nil {
+					break
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			if rerr != nil {
+				des, derr := os.ReadDir(upper)
+				if derr == nil {
+					restored := 0
+					for _, e := range des {
+						if err := os.Rename(filepath.Join(upper, e.Name()), filepath.Join(real, e.Name())); err == nil {
+							restored++
+						}
+					}
+					if restored == len(des) {
+						_ = os.Remove(upper)
+						rerr = nil
+					} else {
+						rerr = fmt.Errorf("moved %d/%d entries back", restored, len(des))
+					}
+				}
+			}
+			if rerr != nil {
+				fmt.Printf("  warning: could not restore automatically (%v) — files remain at %s\n", rerr, upper)
+			} else {
+				fmt.Println("  local files restored")
 			}
 		}
-		if err := mountShadow(cmd.Context(), real, tcpAddr.Port); err != nil {
-			fmt.Printf("  mount skipped: %v\n", err)
-			fmt.Println("  mount it once from a terminal to recover:")
-			fmt.Printf("    sudo mount -o %s -t nfs 127.0.0.1:/ %s\n", shadowMountOpts(tcpAddr.Port), real)
-		} else {
-			fmt.Printf("  mounted at %s via sudo\n", real)
-			mountReady = true
+		if ctx.Err() != nil {
+			return fmt.Errorf("mount at %s timed out after 120s (sudo mount did not complete) — try again", real)
 		}
+		return fmt.Errorf("mount at %s failed (sudo): %w", real, err)
+	}
+	// Confirm the mount actually happened and the union is visible.
+	des, rerr := os.ReadDir(real)
+	if rerr != nil || len(des) == 0 {
+		fmt.Printf("  warning: mount reported success but %s shows %v entries — check 'mount'\n", real, len(des))
 	} else {
-		opts := fmt.Sprintf("port=%d,mountport=%d,vers=3,nolocks,resvport", tcpAddr.Port, tcpAddr.Port)
-		fmt.Printf("  mounting: sudo mount -o %s -t nfs 127.0.0.1:/ %s\n", opts, real)
-		fmt.Println("  (enter your password when prompted)")
-		mnt := exec.CommandContext(ctx, "sudo", "mount", "-o", opts, "-t", "nfs", "127.0.0.1:/", real)
-		mnt.Stdin, mnt.Stdout, mnt.Stderr = os.Stdin, os.Stdout, os.Stderr
-		if err := mnt.Run(); err != nil {
-			ln.Close()
-			if moved {
-				// macOS filesystem events (Spotlight) may briefly hold the
-				// moved dirs, so retry; fall back to per-entry moves.
-				fmt.Printf("restoring local files: %s -> %s\n", upper, real)
-				var rerr error
-				for range 10 {
-					if rerr = os.Rename(upper, real); rerr == nil {
-						break
-					}
-					time.Sleep(500 * time.Millisecond)
-				}
-				if rerr != nil {
-					des, derr := os.ReadDir(upper)
-					if derr == nil {
-						restored := 0
-						for _, e := range des {
-							if err := os.Rename(filepath.Join(upper, e.Name()), filepath.Join(real, e.Name())); err == nil {
-								restored++
-							}
-						}
-						if restored == len(des) {
-							_ = os.Remove(upper)
-							rerr = nil
-						} else {
-							rerr = fmt.Errorf("moved %d/%d entries back", restored, len(des))
-						}
-					}
-				}
-				if rerr != nil {
-					fmt.Printf("  warning: could not restore automatically (%v) — files remain at %s\n", rerr, upper)
-				} else {
-					fmt.Println("  local files restored")
-				}
-			}
-			if ctx.Err() != nil {
-				return fmt.Errorf("mount at %s timed out after 120s (sudo mount did not complete) — try again", real)
-			}
-			return fmt.Errorf("mount at %s failed (sudo): %w", real, err)
-		}
-		// Confirm the mount actually happened and the union is visible.
-		des, rerr := os.ReadDir(real)
-		if rerr != nil || len(des) == 0 {
-			fmt.Printf("  warning: mount reported success but %s shows %v entries — check 'mount'\n", real, len(des))
-		} else {
-			fmt.Printf("  mounted: %d entries visible at %s\n", len(des), real)
-		}
-		mountReady = true
+		fmt.Printf("  mounted: %d entries visible at %s\n", len(des), real)
 	}
 
 	// Mounting is the critical boot path. Plex commonly starts before the
@@ -2747,7 +2706,7 @@ func runShadowMount(cmd *cobra.Command, args []string) error {
 	// Never let optional Plex tuning delay the filesystem it is meant to
 	// protect; reconcile in the background after the mount is available and
 	// retry while Plex finishes starting.
-	if noTuning, _ := cmd.Flags().GetBool("no-tuning"); !noTuning && mountReady {
+	if noTuning, _ := cmd.Flags().GetBool("no-tuning"); !noTuning {
 		if plexToken() == "" {
 			fmt.Println("plex tuning skipped: no token configured")
 		} else {
@@ -2760,23 +2719,14 @@ func runShadowMount(cmd *cobra.Command, args []string) error {
 	go func() {
 		<-sig
 		fmt.Printf("\nunmounting %s...\n", real)
-		if daemon {
-			um := exec.Command("sudo", "-n", "umount", real)
-			um.Stdin, um.Stdout, um.Stderr = os.Stdin, os.Stdout, os.Stderr
-			_ = um.Run()
-		} else {
-			um := exec.Command("sudo", "umount", real)
-			um.Stdin, um.Stdout, um.Stderr = os.Stdin, os.Stdout, os.Stderr
-			_ = um.Run()
-		}
+		um := exec.Command("sudo", "umount", real)
+		um.Stdin, um.Stdout, um.Stderr = os.Stdin, os.Stdout, os.Stderr
+		_ = um.Run()
 		os.Exit(0)
 	}()
 
 	// Heartbeat, health report, and manifest hot-reload.
 	agent := newShadowAgent(def, fs, cache, m)
-	if daemon {
-		agent.mountPath, agent.port = real, tcpAddr.Port
-	}
 	go agent.run(cmd.Context())
 
 	fmt.Println("serving — Ctrl-C to unmount")

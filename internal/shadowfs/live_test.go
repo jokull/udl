@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-git/go-billy/v5"
 	"github.com/willscott/go-nfs-client/nfs"
 	"github.com/willscott/go-nfs-client/nfs/rpc"
 
@@ -185,14 +184,14 @@ func TestLiveNFS(t *testing.T) {
 	t.Logf("local read OK: %s (%d bytes verified through the union)", localPath, read)
 }
 
-func serveTest(t *testing.T, fs billy.Filesystem) net.Listener {
+func serveTest(t *testing.T, fs *UnionFS) net.Listener {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	go func() {
-		if err := Serve(ln, fs); err != nil && !errors.Is(err, net.ErrClosed) {
+		if err := Serve(ln, fs, filepath.Join(t.TempDir(), "handles")); err != nil && !errors.Is(err, net.ErrClosed) {
 			t.Errorf("Serve: %v", err)
 		}
 	}()

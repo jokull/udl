@@ -126,11 +126,8 @@ it as a base layer with the user's own files on top.
   `udl shadow disable <name>` removes agent, plist, and any automount map.
   No code signing needed; the dev certificate only matters later for
   SMAppService/privileged helpers or notarized distribution.
-- Gotcha fixed in production: the go-nfs file-handle cache defaults must exceed
-  the union's path count (889 items + ~150 dirs) — with 1024 handles the LRU
-  evicted handles mid-scan and clients got ESTALE, which made the PMS scanner
-  silently skip new shows (stuck at 0%). Now 100k; regression-covered by a full
-  recursive walk through NFS (TestLiveFullWalk: 1038 files, no stale handles).
+- File handles are computed from the file they name, so a scan never outruns a handle
+  table and a restart does not break a stream (docs/nfs-sharp-edges.md).
 - Fallback if go-nfs proves flaky on macOS: go-fuse + macFUSE.
 - New dependency this phase: willscott/go-nfs (first new dep since the constraint;
   deliberate).

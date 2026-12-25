@@ -48,9 +48,8 @@ type UnionFS struct {
 
 // lowerLayer is one immutable snapshot of the shadow items. Reload builds a
 // new one and swaps it in; readers load the pointer once per operation, so a
-// reload never shows a half-built directory tree. go-nfs resolves a handle to
-// a path and opens it on every READ, so the swap takes effect without
-// invalidating any handle a client holds.
+// reload never shows a half-built directory tree. Handles a client already
+// holds keep naming the version they were given out for (see handles.go).
 type lowerLayer struct {
 	items map[string]*Item     // virtual path ("a/b/c.ext") -> shadow item
 	dirs  map[string]time.Time // virtual directory path -> mtime
@@ -79,7 +78,8 @@ type Item struct {
 	Size        int64  `json:"size"`
 	Source      string `json:"source,omitempty"`
 
-	mod time.Time // when this item (at this URL and size) appeared
+	version string    // identity of the exact remote copy
+	mod     time.Time // when this version appeared
 }
 
 // sizeExpecter is implemented by fetchers that can refuse a source whose file
@@ -96,10 +96,10 @@ func NewUnion(upper string, items []shadow.Item, fetch Fetcher) *UnionFS {
 	return u
 }
 
-// buildLayer turns manifest items into a layer. Items unchanged from prev keep
-// their mtime; new or changed items and every directory above a change take
-// now, so Plex's scanner (which skips directories whose mtime has not moved)
-// notices them. keep maps paths whose prev entry must survive as-is.
+// buildLayer turns manifest items into a layer. An item's mtime is when its
+// version entered the manifest, so it is the same after a restart. On a reload
+// every directory above a change takes now, so Plex's scanner (which skips
+// directories whose mtime has not moved) notices it. keep maps paths whose prev entry must survive as-is.
 func (u *UnionFS) buildLayer(items []shadow.Item, prev *lowerLayer, now time.Time, keep map[string]*Item) *lowerLayer {
 	l := &lowerLayer{
 		items: make(map[string]*Item, len(items)),
@@ -142,14 +142,23 @@ func (u *UnionFS) buildLayer(items []shadow.Item, prev *lowerLayer, now time.Tim
 			URL:         items[i].URL,
 			Size:        items[i].Size,
 			Source:      items[i].Source,
-			mod:         now,
+			version:     items[i].Version(),
+			mod:         items[i].AddedAt,
 		}
+		if it.mod.IsZero() {
+			it.mod = now
+		}
+		added := true
 		if prev != nil {
 			if old, ok := prev.items[p]; ok && old.URL == it.URL && old.Size == it.Size {
-				it = old
+				it, added = old, false
 			}
 		}
 		add(p, it)
+		if prev != nil && added {
+			// The item may be older than its directory's last change.
+			bump(p, now)
+		}
 	}
 	for p, it := range keep {
 		add(p, it)

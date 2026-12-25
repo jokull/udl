@@ -11,8 +11,8 @@
 #
 # So: build and sign a staging copy, then move it into place. rename(2) within
 # a filesystem is atomic, so the live path holds a valid, signed binary at every
-# instant. Running shadows still need a separate, idle remount to load it;
-# activation reports those as pending instead of declaring deployment complete.
+# instant. Activation then hands each running shadow over to the new binary; a
+# stream reading from one stalls for a few seconds and carries on.
 #
 #   scripts/deploy.sh build      # build ~/bin/udl.new, print the sign command
 #   scripts/deploy.sh activate   # swap it in and restart the daemon
@@ -23,6 +23,7 @@ set -euo pipefail
 BIN="${UDL_BIN:-$HOME/bin/udl}"
 STAGE="$BIN.new"
 PLIST="${UDL_PLIST:-$HOME/Library/LaunchAgents/com.udl.daemon.plist}"
+SHADOW_DIR="${UDL_SHADOW_DIR:-$HOME/.config/udl/shadow}"
 SIGN_ID="${UDL_SIGN_ID:-UDL}"
 
 usage() {
@@ -73,7 +74,37 @@ cmd_activate() {
     launchctl load "$PLIST"
 
     sleep 2
+    hand_over_shadows
     cmd_status
+}
+
+shadow_pid() { launchctl list | awk -v l="$1" '$3 == l && $1 ~ /^[0-9]+$/ { print $1 }'; }
+
+# hand_over_shadows restarts the shadow agents onto the installed binary, one at
+# a time. Only an agent whose own report says so can be restarted without
+# breaking streams; one from an older build is left for cmd_status to report.
+hand_over_shadows() {
+    local label name pid new report
+    while read -r label; do
+        name=${label#com.jokull.udl-shadow-}
+        pid=$(shadow_pid "$label")
+        report="$SHADOW_DIR/$name.health"
+        [[ -n "$pid" ]] || continue
+        grep -q "\"pid\": $pid," "$report" 2>/dev/null &&
+            grep -q '"restart_safe": true' "$report" || continue
+        echo "handing over $label"
+        kill -HUP "$pid"
+        new=""
+        for _ in $(seq 30); do
+            sleep 1
+            new=$(shadow_pid "$label")
+            [[ -n "$new" && "$new" != "$pid" ]] && break
+        done
+        if [[ -z "$new" || "$new" == "$pid" ]]; then
+            echo "$label did not come back; leaving the other shadows alone" >&2
+            return 1
+        fi
+    done < <(launchctl list | awk '$3 ~ /^com\.jokull\.udl-shadow-/ { print $3 }')
 }
 
 cmd_status() {
@@ -111,11 +142,9 @@ cmd_status() {
     return "$result"
 }
 
-# Replacing an executable does not update processes already running it. This
-# used to leave shadows on old code for days while status said "responsive".
-# A start time before the installed binary's mtime is a conservative signal
-# that a restart is pending. Never restart here: random NFS handles cannot
-# survive it, and live clients must first release the mount.
+# Replacing an executable does not update processes already running it. A start
+# time before the installed binary's mtime is a conservative signal that an
+# agent still runs the old code.
 shadow_versions() {
     local installed listing pid status label started epoch result=0
     installed=$(stat -f '%m' "$BIN") || return 1
@@ -134,7 +163,7 @@ shadow_versions() {
             result=1
         elif (( epoch < installed )); then
             echo "agent:   $label RESTART PENDING (process predates installed binary)"
-            echo "         When idle: unmount normally, kickstart this agent, then verify a media read."
+            echo "         When nothing is playing: launchctl kickstart -k gui/$(id -u)/$label"
             result=1
         else
             echo "agent:   $label started after installed binary"
@@ -148,26 +177,24 @@ nfs_mounts() {
     mount | awk '/\(nfs/ && $1 ~ /^127\.0\.0\.1:/ { print $3 }'
 }
 
-# in_use_note reports whether anything has a file open under a mount, which is
-# what decides whether restarting that shadow is disruptive. A restart gives the
-# server a fresh, empty handle table, and go-nfs hands out a random UUID per
-# path, so every handle a client already holds turns into ESTALE — a stream
-# reading from the mount fails. Scoping lsof to the mount keeps this to a few
-# hundred milliseconds; an unscoped lsof takes tens of seconds.
+# in_use_note reports whether anything has a file open under a mount, which
+# decides whether unmounting that shadow is disruptive. Scoping lsof to the
+# mount keeps this to a few hundred milliseconds; unscoped it takes tens of
+# seconds.
 in_use_note() {
     local n output result=0
     output=$(bounded 8 lsof -n "$1" 2>&1) || result=$?
     # lsof returns 1 with no output for no matches. Timeouts, diagnostics,
-    # and other failures do not establish that a mount is safe to restart.
+    # and other failures do not establish that a mount is idle.
     if (( result != 0 )) && ! { (( result == 1 )) && [[ -z "$output" ]]; }; then
-        echo "  (open-file check failed; do not restart)"
+        echo "  (open-file check failed; assume it is in use)"
         return
     fi
     n=$(printf '%s\n' "$output" | tail -n +2 | wc -l | tr -d ' ')
     if [[ "$n" -gt 0 ]]; then
-        echo "  ⚠ $n open file(s) — restarting this shadow would disrupt them"
+        echo "  ⚠ $n open file(s) — unmounting would break them"
     else
-        echo "  (nothing has it open: safe to restart)"
+        echo "  (idle)"
     fi
 }
 

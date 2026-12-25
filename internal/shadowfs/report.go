@@ -14,6 +14,7 @@ import (
 type Report struct {
 	Name            string           `json:"name"`
 	PID             int              `json:"pid"`
+	RestartSafe     bool             `json:"restart_safe"` // SIGHUP restarts it without breaking streams
 	StartedAt       time.Time        `json:"started_at"`
 	UpdatedAt       time.Time        `json:"updated_at"`
 	Items           int              `json:"items"`

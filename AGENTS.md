@@ -27,7 +27,7 @@ releases. Act on your own judgment and report what you did afterwards.
 - Signing the binary: the Keychain prompt is theirs.
 - Deleting, replacing or renaming media in the library, and adding or removing titles.
   Look at the files on disk before proposing it; the database alone can be wrong.
-- Anything that interrupts playback, such as restarting a shadow mount with open files.
+- Anything that interrupts playback, such as unmounting a shadow with open files.
 - Dropping a feature, or changing a default that users rely on.
 
 A mistake that cost the owner something goes at the top of the report.
@@ -191,14 +191,13 @@ Traps this codebase has already fallen into, worth remembering:
 - **Never delete what you did not create.** `library prune-incomplete` only removes
   directories whose name parses as one of the daemon's own layouts, and reports anything
   else instead of removing it.
-- **Never restart a shadow that is in use.** Its NFS file handles are random UUIDs held
-  in one process's memory, so a restart turns every handle a client already holds into
-  ESTALE and whatever is streaming from that mount fails (the mounts are `hard,nointr`,
-  so the read blocks first and then errors). `udl shadow enable`/`disable` both do this;
-  `./scripts/deploy.sh status` reports each mount's open file count. For the same reason
-  the daemon bounds the shadow logs by truncating them in place — do not give a shadow
-  agent its own `--log-file`, since that could only take effect on a restart.
-  `docs/nfs-sharp-edges.md` has the mechanism.
+- **Restart a shadow with SIGHUP.** It leaves the mount up, and the next server honours the
+  same file handles, so a stream stalls for a few seconds and carries on. `deploy.sh activate`
+  does this. Everything else (`kickstart -k`, `bootout`, `udl shadow enable`/`disable`) sends
+  SIGTERM, which unmounts and breaks streams: check `./scripts/deploy.sh status` for open files
+  first. A handle names one version of one file; a change to `internal/shadowfs/handles.go`
+  must pass `go test -tags integration ./internal/shadowfs -run TestKernel`, which kills a
+  server under a real mount.
 
 ## Conventions
 

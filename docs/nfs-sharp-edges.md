@@ -132,40 +132,40 @@ with a stable developer certificate would make the identity permanent.
   `filepath.EvalSymlinks`). Never `EvalSymlinks` a path that might be a dead
   mount; resolve with readlink-only and check the mount table (`/sbin/mount`,
   which never blocks) first.
-- **A restart is not transparent to clients.** Restarting the serve daemon
-  invalidates every file handle the client holds — safe only when nothing has
-  the mount open. See "go-nfs file handles" for why, and check before doing it.
+- **A restart is transparent if the mount stays and the port is the same.** The
+  client blocks, reconnects and retries. Measured on macOS 26 with the production
+  options and a 256 MiB read: killed and restarted at once, a 4 s stall; down for
+  6 s, 10 s; down for 75 s, 76 s. No wrong or missing bytes. SIGHUP restarts an
+  agent this way; SIGTERM unmounts, because at logout no server comes back.
+- **A listing does not prove a mount works.** The client answers it from its
+  cache. `ProbeMount` looks up a name nobody has asked for.
 - **autofs triggers hang the same way.** Stat'ing a path that is an autofs
   trigger makes automountd attempt the mount against whatever server it finds —
   if the server isn't up yet (the very process doing the stat), the stat blocks.
   Serve-only daemons must never touch the mountpoint path.
 
-## go-nfs file handles
+## File handles
 
-- The `CachingHandler` LRU must comfortably exceed the total number of paths in
-  the export (items + dirs). With 889 items + ~150 dirs the default 1024 is too
-  small: the LRU evicts handles mid-walk and clients get **ESTALE**, which makes
-  a PMS scan silently skip entries and stall at 0%. We serve with
-  `NewCachingHandlerWithVerifierLimit(handler, 100000, 100000)`.
-- `FromHandle` iterates the whole LRU on every RPC (O(limit) per request), so
-  an oversized limit costs a few ms per RPC. 100k is fine for this workload.
-- **Handles do not survive a restart.** `ToHandle` mints a random UUID per path
-  and keeps it in the handler's in-memory LRU; `FromHandle` answers anything it
-  does not recognise with `NFSStatusStale`. A restarted server therefore has an
-  empty table while clients still hold the old handles, and since these mounts
-  are `hard,nointr` an in-flight read *blocks* while the server is down and then
-  comes back ESTALE — failing whatever Plex was streaming. Consequences worth
-  remembering:
-  - Restarting a shadow is safe only when nothing has the mount open.
-    `scripts/deploy.sh status` reports the open file count per mount.
-  - Anything that must change on a running shadow has to be done from outside
-    it. The daemon bounds the shadow agents' logs by truncating them in place
-    for exactly this reason; giving an agent a flag to rotate its own log would
-    only take effect on a restart, and could not be applied safely.
+go-nfs's own `CachingHandler` invents a random handle per path and keeps it in
+memory, so a restart made every handle stale and killed whatever was playing. An
+overflowing table did the same mid-scan, and Plex silently skipped shows. It
+also scanned the whole table on every request. `handles.go` replaces it:
+
+- A handle is a hash of the path and the exact version behind it: friend, part
+  and size for a shadow item, inode for a local file. Any server computes the
+  same one.
+- Items come from the manifest at startup. Local files and directories cannot be
+  derived without walking the library drive, so the ones given out are appended
+  to `~/.config/udl/shadow/<name>.handles`. Deleting that file is safe when
+  nothing is playing.
+- A handle reads the version it was given out for, even after the manifest or a
+  new local file replaced it. If that version is unknown after a restart, the
+  reader gets ESTALE, never another file's bytes.
+- `HandleLimit` must be large: go-nfs caps a listing reply at half of it.
 
 ## Changing things under a running shadow
 
-Because a restart breaks every stream, a shadow absorbs change in place:
+A shadow absorbs change without a restart:
 
 - **A friend's file changes validators** (Plex touches Last-Modified during a
   rescan; same bytes, same size). The cache used to keep the first probed
@@ -181,8 +181,7 @@ Because a restart breaks every stream, a shadow absorbs change in place:
 - **New or removed titles.** The daemon rebuilds every manifest every 6 h
   (first run 10 min after start); `udl shadow manifest <name>` does it now,
   `--dry-run` shows the diff. Each agent polls its manifest file every minute
-  and swaps the item set in place (go-nfs opens by path on every READ, so no
-  handle goes stale), then asks Plex for a partial scan of the mount. A path
+  and swaps the item set in place, then asks Plex for a partial scan of the mount. A path
   read in the last 15 minutes keeps its current source until the stream goes
   quiet. A rebuild carries over items from friends that were unreachable and
   refuses to drop more than 30% of the manifest (`--force` overrides).

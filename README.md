@@ -129,7 +129,7 @@ UDL runs as a LaunchAgent for always-on background operation. The binary needs c
 ```bash
 ./scripts/deploy.sh build      # builds ~/bin/udl.new
 codesign --force --sign "UDL" ~/bin/udl.new   # prompts for Keychain access
-./scripts/deploy.sh activate   # swaps it in, restarts the daemon, checks health
+./scripts/deploy.sh activate   # swaps it in, restarts the daemon and shadows, checks health
 ```
 
 Do **not** build straight onto `~/bin/udl`. That path is shared: the daemon runs

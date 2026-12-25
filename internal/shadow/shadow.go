@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -76,6 +77,16 @@ func ReportPath(name string) (string, error) {
 	return filepath.Join(dir, "shadow", name+".health"), nil
 }
 
+// HandlesPath returns where a shadow's server remembers the file handles it
+// gave out, so that a restart does not break them.
+func HandlesPath(name string) (string, error) {
+	dir, err := ManifestDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, name+".handles"), nil
+}
+
 // ManifestDir returns the directory holding all built shadow manifests.
 func ManifestDir() (string, error) {
 	dir, err := config.DataDir()
@@ -98,6 +109,11 @@ func LoadManifest(name string) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("shadow: parse manifest %s: %w", path, err)
+	}
+	for i := range m.Items { // manifests from before added_at existed
+		if m.Items[i].AddedAt.IsZero() {
+			m.Items[i].AddedAt = m.BuiltAt
+		}
 	}
 	return &m, nil
 }
@@ -172,6 +188,8 @@ type Item struct {
 	Container   string `json:"container"`
 	URL         string `json:"url"`
 	VirtualPath string `json:"virtual_path"`
+	// AddedAt is when this version entered the manifest: the file\'s mtime.
+	AddedAt time.Time `json:"added_at,omitzero"`
 }
 
 // SourceStatus reports one source's health during a build.
@@ -190,6 +208,16 @@ type Stats struct {
 	Dupes      int   `json:"dupes"`
 	Failed     int   `json:"failed"`
 	TotalSize  int64 `json:"total_size"`
+}
+
+// Version identifies the exact remote copy. The host and token in the URL are
+// left out: a friend's address changes without the file changing.
+func (it *Item) Version() string {
+	part := it.URL
+	if u, err := url.Parse(it.URL); err == nil {
+		part = u.Path
+	}
+	return it.Source + "\x00" + part + "\x00" + strconv.FormatInt(it.Size, 10)
 }
 
 // Manifest is the flattened output of the judge for one shadow.

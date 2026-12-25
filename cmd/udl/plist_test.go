@@ -9,11 +9,8 @@ import (
 
 // The shadow agent's plist deliberately carries no log-file flag.
 //
-// Passing one would mean the agent rotates its own log, which only takes effect
-// on the next restart — and restarting a shadow is not free: its NFS file
-// handles are random UUIDs held in memory, so every handle Plex already holds
-// becomes ESTALE and the stream fails. The daemon rotates the shadow logs from
-// outside instead, which needs no restart at all.
+// An agent rotating its own log could only change how it does so by restarting.
+// The daemon rotates the shadow logs from outside instead.
 func TestShadowPlistCarriesNoLogFlag(t *testing.T) {
 	plist := shadowPlist("com.jokull.udl-shadow-tv", "/usr/local/bin/udl", "tv", "/Users/example")
 	logPath := filepath.Join("/Users/example", "Library", "Logs", "com.jokull.udl-shadow-tv.log")

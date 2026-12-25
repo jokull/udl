@@ -127,9 +127,14 @@ func Merge(prev, next *Manifest) RebuildReport {
 			before[it.VirtualPath] = it
 		}
 		after := make(map[string]bool, len(next.Items))
-		for _, it := range next.Items {
+		for i := range next.Items {
+			it := &next.Items[i]
 			after[it.VirtualPath] = true
 			old, ok := before[it.VirtualPath]
+			it.AddedAt = next.BuiltAt
+			if ok && old.Version() == it.Version() {
+				it.AddedAt = old.AddedAt
+			}
 			switch {
 			case !ok:
 				rep.Added = append(rep.Added, it.VirtualPath)
@@ -143,8 +148,9 @@ func Merge(prev, next *Manifest) RebuildReport {
 			}
 		}
 	} else {
-		for _, it := range next.Items {
-			rep.Added = append(rep.Added, it.VirtualPath)
+		for i := range next.Items {
+			next.Items[i].AddedAt = next.BuiltAt
+			rep.Added = append(rep.Added, next.Items[i].VirtualPath)
 		}
 	}
 	rep.Items = len(next.Items)

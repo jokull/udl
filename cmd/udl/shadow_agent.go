@@ -2,21 +2,24 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/jokull/udl/internal/plex"
 	"github.com/jokull/udl/internal/shadow"
 	"github.com/jokull/udl/internal/shadowfs"
+	"github.com/spf13/cobra"
 )
 
-// A shadow agent must keep serving for weeks: restarting it breaks every
-// stream (see docs/nfs-sharp-edges.md). So everything that changes while it
+// A shadow agent serves for weeks. Everything that changes while it
 // runs — the manifest, the friends' files — has to be absorbed in place, and
 // everything that goes wrong has to be written down where the daemon can see
 // it. This loop does both.
@@ -46,7 +49,6 @@ type shadowAgent struct {
 	// replaces it when it stops working.
 	mountPath  string
 	port       int
-	probing    atomic.Bool
 	mountOK    atomic.Bool
 	mountErr   atomic.Value // string
 	mountFails int
@@ -68,6 +70,126 @@ func newShadowAgent(def *shadow.Def, fs *shadowfs.UnionFS, cache *shadowfs.Block
 		}
 	}
 	return a
+}
+
+// runShadowAgent serves a shadow for launchd, for weeks at a time, and keeps it
+// mounted.
+//
+//	SIGHUP, crash  leaves the mount; launchd starts the next server, which
+//	               honours every handle this one gave out, so streams stall
+//	               for a moment and carry on
+//	SIGTERM        unmounts, as at logout: a hard mount with no server coming
+//	               back hangs whatever reads it
+//
+// It runs in the user's session, which macOS System Policy approves for the
+// library volume and for mounting, unlike launchd's system domain.
+func runShadowAgent(cmd *cobra.Command, name string) (err error) {
+	ctx := cmd.Context()
+	defs, err := shadow.Load()
+	if err != nil {
+		return err
+	}
+	def := shadow.Get(defs, name)
+	if def == nil {
+		return fmt.Errorf("no shadow named %q (see 'udl shadow list')", name)
+	}
+	real, mounted, err := resolveMount(def.Mount)
+	if err != nil {
+		return fmt.Errorf("check mount table: %w", err)
+	}
+	port, _ := cmd.Flags().GetString("port")
+	if port == "" {
+		port = strconv.Itoa(def.Port)
+	}
+	// Holding the port means no other server is behind the mount.
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		return fmt.Errorf("shadow agent: %w", err)
+	}
+	defer func() {
+		if err != nil && mounted {
+			fmt.Printf("cannot serve; unmounting %s so nothing hangs on it\n", real)
+			if out, uerr := unmountShadow(context.WithoutCancel(ctx), real); uerr != nil {
+				fmt.Printf("unmount failed: %v %s\n", uerr, out)
+			}
+		}
+	}()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+
+	m, err := shadow.LoadManifest(def.Name)
+	if err != nil {
+		return fmt.Errorf("manifest for %q not built — run 'udl shadow manifest %s' first: %w", def.Name, def.Name, err)
+	}
+	if len(m.Items) == 0 {
+		return fmt.Errorf("manifest for %q is empty — rebuild it with 'udl shadow manifest %s'", def.Name, def.Name)
+	}
+	cacheDir, err := shadow.CacheDir(def.Name)
+	if err != nil {
+		return err
+	}
+	statePath, err := shadow.HandlesPath(def.Name)
+	if err != nil {
+		return err
+	}
+	upper := def.Upper
+	if upper == "" {
+		upper = real + ".upper"
+	}
+	if err := os.MkdirAll(upper, 0o755); err != nil {
+		return err
+	}
+	cacheGB, _ := cmd.Flags().GetInt("cache-size")
+	cache := shadowfs.NewBlockCache(cacheDir, int64(cacheGB)<<30)
+	fs := shadowfs.NewUnion(upper, m.Items, cache)
+	fs.Health = shadowfs.NewHealth(os.Stdout)
+	served := make(chan error, 1)
+	go func() { served <- shadowfs.Serve(ln, fs, statePath) }()
+	fmt.Printf("%s serving %s: %d items on %s, local files in %s\n",
+		time.Now().UTC().Format(time.RFC3339), def.Name, fs.Len(), ln.Addr(), upper)
+
+	a := newShadowAgent(def, fs, cache, m)
+	a.mountPath, a.port = real, ln.Addr().(*net.TCPAddr).Port
+	a.takeMount(ctx, mounted)
+	if noTuning, _ := cmd.Flags().GetBool("no-tuning"); !noTuning && plexToken() != "" {
+		go reconcileShadowPlex(ctx, def)
+	}
+	go a.run(ctx)
+
+	select {
+	case serr := <-served:
+		return fmt.Errorf("NFS server stopped: %w", serr)
+	case sig := <-stop:
+		if sig == syscall.SIGHUP {
+			fmt.Println("handing over to the next server; the mount stays")
+			os.Exit(1) // launchd restarts an agent only after a failure
+		}
+		fmt.Printf("unmounting %s\n", real)
+		_ = exec.Command("sudo", "-n", "umount", real).Run()
+		return nil
+	}
+}
+
+// takeMount keeps the mount an earlier server left if it still works, and
+// replaces it if it does not. The client may need some seconds to reconnect.
+func (a *shadowAgent) takeMount(ctx context.Context, mounted bool) {
+	if mounted {
+		err := shadowfs.ProbeMount(a.mountPath, 30*time.Second)
+		if err == nil {
+			fmt.Printf("  kept the mount at %s\n", a.mountPath)
+			return
+		}
+		fmt.Printf("  replacing the mount: %v\n", err)
+		if out, err := unmountShadow(ctx, a.mountPath); err != nil {
+			fmt.Printf("  unmount failed: %v %s\n", err, out)
+		}
+	}
+	if err := mountShadow(ctx, a.mountPath, a.port); err != nil {
+		fmt.Printf("  mount failed: %v\n  mount it once from a terminal to recover:\n    sudo mount -o %s -t nfs 127.0.0.1:/ %s\n",
+			err, shadowMountOpts(a.port), a.mountPath)
+		return
+	}
+	fmt.Printf("  mounted at %s\n", a.mountPath)
 }
 
 // run reports, reloads and logs until ctx ends.
@@ -150,38 +272,19 @@ func (a *shadowAgent) pollManifest(ctx context.Context) {
 	}
 }
 
-// checkMount lists the mount's root through the kernel, the way Plex sees
-// it. The agent serving the mount cannot otherwise tell that the client side
-// is dead: a mount left by an earlier server answers every lookup with ESTALE
-// while this process looks perfectly healthy. Only one probe runs at a time;
-// one that hangs (the mounts are hard,nointr) counts as a failure and the
-// next check does not stack another on top of it.
+// checkMount asks the mount a question through the kernel, the way Plex sees
+// it: this process can look healthy while the client side is dead.
 func (a *shadowAgent) checkMount(ctx context.Context) {
 	if a.mountPath == "" {
 		return
 	}
-	if !a.probing.CompareAndSwap(false, true) {
-		a.mountFailed(ctx, errors.New("previous mount check still blocked"))
+	if err := shadowfs.ProbeMount(a.mountPath, mountProbeTimeout); err != nil {
+		a.mountFailed(ctx, err)
 		return
 	}
-	done := make(chan error, 1)
-	go func() {
-		defer a.probing.Store(false)
-		_, err := os.ReadDir(a.mountPath)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			a.mountFailed(ctx, err)
-			return
-		}
-		a.mountFails = 0
-		a.mountOK.Store(true)
-		a.mountErr.Store("")
-	case <-time.After(mountProbeTimeout):
-		a.mountFailed(ctx, fmt.Errorf("listing %s timed out after %s", a.mountPath, mountProbeTimeout))
-	}
+	a.mountFails = 0
+	a.mountOK.Store(true)
+	a.mountErr.Store("")
 }
 
 func (a *shadowAgent) mountFailed(ctx context.Context, err error) {
@@ -215,6 +318,7 @@ func (a *shadowAgent) writeReport() {
 	recent, byClass := a.fs.Health.Recent()
 	r := &shadowfs.Report{
 		Name:            a.def.Name,
+		RestartSafe:     true,
 		PID:             os.Getpid(),
 		StartedAt:       a.started.UTC(),
 		UpdatedAt:       time.Now().UTC(),
