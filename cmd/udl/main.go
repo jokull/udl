@@ -3804,6 +3804,8 @@ func runTVInfo(cmd *cobra.Command, args []string) error {
 		fmt.Printf("added:       %s\n", added)
 	}
 
+	printProfiles(reply.DefaultProfile, reply.ProfileOverrides)
+
 	fmt.Printf("\nepisodes: total=%d  wanted=%d  downloaded=%d", reply.EpisodeTotal, reply.EpisodeWanted, reply.EpisodeHave)
 	if reply.EpisodeFailed > 0 {
 		fmt.Printf("  failed=%d", reply.EpisodeFailed)
@@ -4257,7 +4259,7 @@ incomplete = ""  # active downloads
 complete = ""    # post-processed, before import to library
 
 # ── Quality profile ──
-# Presets: "720p", "1080p" (default), "4k", "remux"
+# Presets: "720p", "1080p" (default), "4k", "4k-only", "remux"
 # Or set min/preferred/upgrade_until individually.
 [quality]
 profile = "1080p"

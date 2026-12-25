@@ -160,6 +160,28 @@ export function createUdlServer(): McpServer {
     return execute("tv_monitor", input, { operation: "tv.monitor", args });
   });
 
+  server.registerTool("tv_profile", {
+    title: "TV quality profile",
+    description: "Show or override the quality profile of a series, one season, or one episode. The most specific override wins. 'default' removes the override at that level. '4k' settles for 1080p; '4k-only' waits for 4K. Downloaded episodes are kept.",
+    inputSchema: z.object({
+      identifier: Identifier,
+      profile: z.enum(["720p", "1080p", "4k", "4k-only", "remux", "default"]).optional().describe("Omit to show the current overrides"),
+      season: z.number().int().nonnegative().optional(),
+      episode: z.number().int().nonnegative().optional(),
+    }).strict().superRefine((value, context) => {
+      if (value.episode !== undefined && value.season === undefined) context.addIssue({ code: "custom", message: "episode needs a season" });
+      if (value.season !== undefined && value.profile === undefined) context.addIssue({ code: "custom", message: "season and episode need a profile to set" });
+    }),
+    outputSchema: CommandResultSchema,
+    annotations: mutating,
+  }, async (input) => {
+    const args = ["tv", "profile", id(input.identifier)];
+    if (input.profile !== undefined) args.push(input.profile);
+    if (input.season !== undefined) args.push("--season", String(input.season));
+    if (input.episode !== undefined) args.push("--episode", String(input.episode));
+    return execute("tv_profile", input, { operation: "tv.profile", args });
+  });
+
   server.registerTool("tv_episodes", {
     title: "List TV episodes",
     description: "List all episodes or one season, including wanted/downloaded state.",

@@ -258,6 +258,7 @@ udl tv grab <tmdb-id> -s 1 -e 1 <#>  # grab release # for an episode
 udl tv remove <tmdb-id>      # remove from monitoring
 udl tv delete <title-or-id>  # delete files for a series, season, or episode
 udl tv monitor <tmdb-id>     # show/change season monitoring
+udl tv profile <tmdb-id>     # show/override the quality profile
 udl tv refresh               # refresh episode metadata from TMDB
 
 # Delete & re-download
@@ -265,6 +266,11 @@ udl tv delete "Industry" -s 4 -e 8           # dry-run single episode
 udl tv delete "Industry" -s 4 -e 8 --execute # delete file, reset to wanted
 udl tv delete "Industry" -s 4 -e 8 --execute --search  # + blocklist old NZB & re-search
 udl tv delete "Industry" -s 4 --execute      # delete entire season
+
+# Quality profile overrides: episode beats season beats series beats config
+udl tv profile "Harry Potter" 4k-only        # wait for 4K, never take 1080p
+udl tv profile "Harry Potter" 1080p -s 2     # except season 2
+udl tv profile "Harry Potter" default -s 2   # drop that exception
 
 # Queue & history
 udl queue                                    # show queue
@@ -502,7 +508,7 @@ incomplete = "/path/to/downloads/incomplete"
 complete = "/path/to/downloads/complete"
 
 [quality]
-profile = "1080p"   # 720p, 1080p, 4k, remux
+profile = "1080p"   # 720p, 1080p, 4k, 4k-only, remux
 
 [tmdb]
 apikey = "your-tmdb-api-key"
@@ -621,7 +627,7 @@ go test ./internal/daemon/ -run TestLibrary -v    # library management tests
 - **Plex integration** checks friend libraries before downloading (optional)
 - **Seerr integration** auto-approves Overseerr/Jellyseerr requests and adds them to the library
 - **LLM-assisted release selection** — when `codex` or `claude` CLI is in PATH, asks the LLM to pick the best release instead of pure score-ordering. Falls back to scoring when unavailable or on error
-- **Quality profiles:** 720p, 1080p (default), 4k, remux — each with min/preferred/upgrade tiers
+- **Quality profiles:** 720p, 1080p (default), 4k, 4k-only, remux — each with min/preferred/upgrade tiers, overridable per series, season or episode
 - **Original language tracking** — stores TMDB original language for movies and series, displayed in CLI and web UI
 
 ## Design Principles

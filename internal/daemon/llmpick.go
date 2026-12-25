@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jokull/udl/internal/config"
 )
 
 // DetectLLMCLIs checks PATH for codex and claude CLIs. Returns all found paths.
@@ -46,12 +48,17 @@ func (s *Service) LLMPickRelease(releases []ScoredRelease, ctx GrabContext) (int
 		return -1, fmt.Errorf("no LLM CLI available")
 	}
 
+	cfg, err := s.configFor(ctx)
+	if err != nil {
+		return -1, err
+	}
+
 	// Only offer releases that may be grabbed. GrabBest has already filtered;
 	// the web UI's "ask the LLM" has not.
 	var eligible []ScoredRelease
 	var originalIdx []int // maps eligible index → original releases index
 	for i, r := range releases {
-		if s.rejectReason(r, ctx) == "" {
+		if s.rejectReason(cfg, r, ctx) == "" {
 			eligible = append(eligible, r)
 			originalIdx = append(originalIdx, i)
 		}
@@ -60,7 +67,7 @@ func (s *Service) LLMPickRelease(releases []ScoredRelease, ctx GrabContext) (int
 		return -1, fmt.Errorf("all releases rejected")
 	}
 
-	prompt := s.buildLLMPrompt(eligible, ctx)
+	prompt := s.buildLLMPrompt(cfg, eligible, ctx)
 	s.log.Debug("LLM prompt", "prompt", prompt)
 
 	var lastErr error
@@ -214,7 +221,7 @@ func parseLLMResponse(output string, numReleases int) (int, error) {
 }
 
 // buildLLMPrompt constructs the prompt for the LLM to pick a release.
-func (s *Service) buildLLMPrompt(releases []ScoredRelease, ctx GrabContext) string {
+func (s *Service) buildLLMPrompt(cfg *config.Config, releases []ScoredRelease, ctx GrabContext) string {
 	var b strings.Builder
 
 	b.WriteString("You are picking a Usenet release for a media server.\n\n")
@@ -242,9 +249,9 @@ func (s *Service) buildLLMPrompt(releases []ScoredRelease, ctx GrabContext) stri
 	}
 
 	// Quality profile
-	prefs := s.cfg.Prefs
+	prefs := cfg.Prefs
 	fmt.Fprintf(&b, "Quality profile: %s (min: %s, preferred: %s, upgrade until: %s)\n",
-		s.cfg.Quality.Profile, prefs.Min, prefs.Preferred, prefs.UpgradeUntil)
+		profileLabel(cfg), prefs.Min, prefs.Preferred, prefs.UpgradeUntil)
 
 	// Existing quality
 	if ctx.Existing > 0 {
@@ -262,16 +269,16 @@ func (s *Service) buildLLMPrompt(releases []ScoredRelease, ctx GrabContext) stri
 	b.WriteString("- Prefer releases from reputable groups over xpost re-uploads\n")
 	b.WriteString("- Consider audio quality: TrueHD/Atmos/DTS-HD MA > DD+/EAC3 > DD/AC3\n")
 	b.WriteString("- x265/HEVC is more efficient than x264 at same quality — prefer for same tier\n")
-	if len(s.cfg.Quality.BlockedCodecs) > 0 {
-		fmt.Fprintf(&b, "- Hard requirement: DO NOT pick releases using blocked codecs: %s\n", strings.Join(s.cfg.Quality.BlockedCodecs, ", "))
+	if len(cfg.Quality.BlockedCodecs) > 0 {
+		fmt.Fprintf(&b, "- Hard requirement: DO NOT pick releases using blocked codecs: %s\n", strings.Join(cfg.Quality.BlockedCodecs, ", "))
 	}
-	if len(s.cfg.Quality.PreferredCodecs) > 0 {
-		fmt.Fprintf(&b, "- Prefer releases using preferred codecs: %s\n", strings.Join(s.cfg.Quality.PreferredCodecs, ", "))
+	if len(cfg.Quality.PreferredCodecs) > 0 {
+		fmt.Fprintf(&b, "- Prefer releases using preferred codecs: %s\n", strings.Join(cfg.Quality.PreferredCodecs, ", "))
 	}
 	b.WriteString("- Prefer theatrical cut unless user wants extended\n")
 
-	if s.cfg.Usenet.RetentionDays > 0 {
-		fmt.Fprintf(&b, "- Articles older than %d days may have expired segments — prefer newer\n", s.cfg.Usenet.RetentionDays)
+	if cfg.Usenet.RetentionDays > 0 {
+		fmt.Fprintf(&b, "- Articles older than %d days may have expired segments — prefer newer\n", cfg.Usenet.RetentionDays)
 	}
 
 	b.WriteString("- Larger size generally means higher bitrate within same quality tier\n")

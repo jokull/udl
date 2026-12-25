@@ -129,8 +129,8 @@ func (s *Service) SearchMovieReleases(imdbID, expectedTitle string, expectedYear
 }
 
 // SearchEpisodeReleases queries all indexers for a TV episode by TVDB ID.
-// Returns scored results sorted best-first.
-func (s *Service) SearchEpisodeReleases(tvdbID, season, episode int) ([]ScoredRelease, error) {
+// Returns results sorted best-first, scored for cfg (see episodeConfig).
+func (s *Service) SearchEpisodeReleases(cfg *config.Config, tvdbID, season, episode int) ([]ScoredRelease, error) {
 	var all []ScoredRelease
 	var anySearchSucceeded bool
 	var lastErr error
@@ -149,7 +149,7 @@ func (s *Service) SearchEpisodeReleases(tvdbID, season, episode int) ([]ScoredRe
 			s.log.Info("search episode results", "indexer", client.Name,
 				"tvdb", tvdbID, "season", season, "episode", episode, "count", len(releases))
 			for _, rel := range releases {
-				scored := scoreRelease(rel, s.cfg)
+				scored := scoreRelease(rel, cfg)
 				scored.Indexer = client.Name
 				if scored.Quality == quality.Unknown {
 					continue
@@ -255,6 +255,11 @@ func releaseAge(pubDate string) int {
 // GrabBest picks the best acceptable release and enqueues it for download.
 // Returns true if a release was grabbed.
 func (s *Service) GrabBest(releases []ScoredRelease, ctx GrabContext) (bool, error) {
+	cfg, err := s.configFor(ctx)
+	if err != nil {
+		return false, err
+	}
+
 	// Check Plex friends first — skip Usenet entirely if available there.
 	if s.plex != nil {
 		plexGrabbed, plexErr := s.grabFromPlex(ctx)
@@ -270,7 +275,7 @@ func (s *Service) GrabBest(releases []ScoredRelease, ctx GrabContext) (bool, err
 	// choose among releases the scorer would also have accepted.
 	var acceptable []ScoredRelease
 	for _, sr := range releases {
-		if reason := s.rejectReason(sr, ctx); reason != "" {
+		if reason := s.rejectReason(cfg, sr, ctx); reason != "" {
 			s.log.Debug("release rejected", "title", sr.Release.Title, "quality", sr.Quality, "reason", reason)
 			continue
 		}
@@ -307,17 +312,17 @@ func (s *Service) GrabBest(releases []ScoredRelease, ctx GrabContext) (bool, err
 // rejectReason says why a release may not be grabbed for an item, or "" if it
 // may. It is the only place the hard rules live: quality range, size,
 // retention, and what has already been tried.
-func (s *Service) rejectReason(sr ScoredRelease, ctx GrabContext) string {
+func (s *Service) rejectReason(cfg *config.Config, sr ScoredRelease, ctx GrabContext) string {
 	if sr.Rejected {
 		return sr.RejectionReason
 	}
-	if !s.cfg.Prefs.ShouldGrab(sr.Quality, ctx.Existing) {
+	if !cfg.Prefs.ShouldGrab(sr.Quality, ctx.Existing) {
 		return "outside quality profile"
 	}
 	if ok, reason := sizeAcceptable(ctx.Category, sr.Quality, sr.Release.Size); !ok {
 		return reason
 	}
-	if limit := s.cfg.Usenet.RetentionDays; limit > 0 {
+	if limit := cfg.Usenet.RetentionDays; limit > 0 {
 		if age := releaseAge(sr.Release.PubDate); age > limit {
 			return fmt.Sprintf("article age %dd exceeds retention %dd", age, limit)
 		}
@@ -381,21 +386,24 @@ func (s *Service) grabUsenet(sr ScoredRelease, ctx GrabContext, via string) (boo
 // throughput) with config overrides on top, rather than being taken as
 // whichever friend happened to answer first.
 func (s *Service) grabFromPlex(ctx GrabContext) (bool, error) {
+	cfg, err := s.configFor(ctx)
+	if err != nil {
+		return false, err
+	}
 	var candidates []plex.MediaMatch
-	var err error
 
 	switch ctx.Category {
 	case "movie":
-		candidates, err = s.plex.FindMovie(ctx.Title, ctx.Year, ctx.ImdbID, ctx.TmdbID, s.cfg.Prefs.Min)
+		candidates, err = s.plex.FindMovie(ctx.Title, ctx.Year, ctx.ImdbID, ctx.TmdbID, cfg.Prefs.Min)
 	case "episode":
-		candidates, err = s.plex.FindEpisode(ctx.Title, ctx.Season, ctx.Episode, s.cfg.Prefs.Min)
+		candidates, err = s.plex.FindEpisode(ctx.Title, ctx.Season, ctx.Episode, cfg.Prefs.Min)
 	default:
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	candidates = withinQuality(candidates, s.cfg.Prefs)
+	candidates = withinQuality(candidates, cfg.Prefs)
 	if len(candidates) == 0 {
 		return false, nil
 	}
@@ -552,7 +560,11 @@ func (s *Service) SearchAndGrabEpisode(ep *database.Episode, tvdbID int) (bool, 
 		return false, nil
 	}
 
-	releases, err := s.SearchEpisodeReleases(tvdbID, ep.Season, ep.Episode)
+	cfg, err := s.episodeConfig(ep.SeriesID, ep.Season, ep.Episode)
+	if err != nil {
+		return false, err
+	}
+	releases, err := s.SearchEpisodeReleases(cfg, tvdbID, ep.Season, ep.Episode)
 	if err != nil {
 		return false, err
 	}

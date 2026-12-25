@@ -479,6 +479,9 @@ type SeriesInfoReply struct {
 	EpisodeFailed int
 	// Per-season breakdown.
 	Seasons []database.SeasonMonitorInfo
+	// Quality profile: the configured one and this series' overrides.
+	DefaultProfile   string
+	ProfileOverrides []database.ProfileOverride
 	// Active downloads for this series.
 	ActiveDownloads []database.QueueItem
 	// History.
@@ -967,7 +970,11 @@ func (s *Service) SearchEpisode(args *SearchEpisodeArgs, reply *SearchEpisodeRep
 		return fmt.Errorf("SearchEpisode: %q has no TVDB ID", series.Title)
 	}
 
-	releases, err := s.SearchEpisodeReleases(tvdbID, args.Season, args.Episode)
+	cfg, err := s.episodeConfig(series.ID, args.Season, args.Episode)
+	if err != nil {
+		return fmt.Errorf("SearchEpisode: %w", err)
+	}
+	releases, err := s.SearchEpisodeReleases(cfg, tvdbID, args.Season, args.Episode)
 	if err != nil {
 		return fmt.Errorf("SearchEpisode: %w", err)
 	}
@@ -1016,7 +1023,11 @@ func (s *Service) GrabEpisodeRelease(args *GrabEpisodeReleaseArgs, reply *GrabEp
 		return fmt.Errorf("GrabEpisodeRelease: no episode S%02dE%02d for %q", args.Season, args.Episode, series.Title)
 	}
 
-	releases, err := s.SearchEpisodeReleases(tvdbID, args.Season, args.Episode)
+	cfg, err := s.episodeConfig(series.ID, args.Season, args.Episode)
+	if err != nil {
+		return fmt.Errorf("GrabEpisodeRelease: %w", err)
+	}
+	releases, err := s.SearchEpisodeReleases(cfg, tvdbID, args.Season, args.Episode)
 	if err != nil {
 		return fmt.Errorf("GrabEpisodeRelease: %w", err)
 	}
@@ -3133,7 +3144,13 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 						if series.TvdbID.Valid {
 							tvdbID = int(series.TvdbID.Int64)
 						}
-						results, err := svc.SearchEpisodeReleases(tvdbID, ep.Season, ep.Episode)
+						cfg, err := svc.episodeConfig(series.ID, ep.Season, ep.Episode)
+						if err != nil {
+							svc.log.Error("LLM pick: quality profile", "series", series.Title, "err", err)
+							ch <- "Error: could not load quality profile"
+							return
+						}
+						results, err := svc.SearchEpisodeReleases(cfg, tvdbID, ep.Season, ep.Episode)
 						if err != nil {
 							svc.log.Error("LLM pick: search episode releases", "series", series.Title, "season", ep.Season, "episode", ep.Episode, "err", err)
 							ch <- "Error: indexer search failed"
@@ -3469,6 +3486,11 @@ func (s *Service) SeriesInfo(args *SeriesInfoArgs, reply *SeriesInfoReply) error
 			reply.EpisodeWanted += sm.Wanted
 			reply.EpisodeHave += sm.Completed
 		}
+	}
+
+	reply.DefaultProfile = profileLabel(s.cfg)
+	if reply.ProfileOverrides, err = s.db.ProfileOverrides(series.ID); err != nil {
+		s.log.Error("SeriesInfo: profile overrides", "error", err)
 	}
 
 	// Count failed episodes.

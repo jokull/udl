@@ -72,7 +72,7 @@ type Paths struct {
 // set min/preferred/upgrade_until individually. Profile takes precedence
 // if set; individual values override profile fields when both are present.
 type QualityConfig struct {
-	Profile        string   `toml:"profile"` // "720p", "1080p", "4k", "remux"
+	Profile        string   `toml:"profile"` // "720p", "1080p", "4k", "4k-only", "remux"
 	Min            string   `toml:"min"`
 	Preferred      string   `toml:"preferred"`
 	UpgradeUntil   string   `toml:"upgrade_until"`

@@ -133,9 +133,18 @@ var Profiles = map[string]Profile{
 	},
 	"4k": {
 		Name:        "4k",
-		Description: "Best quality WEB/Bluray. Large files.",
+		Description: "4K WEB/Bluray, settling for 1080p. Large files.",
 		Prefs: Prefs{
 			Min:          WEBDL1080p,
+			Preferred:    WEBDL2160p,
+			UpgradeUntil: Bluray2160p,
+		},
+	},
+	"4k-only": {
+		Name:        "4k-only",
+		Description: "4K WEB/Bluray or nothing. Waits rather than taking 1080p.",
+		Prefs: Prefs{
+			Min:          WEBDL2160p,
 			Preferred:    WEBDL2160p,
 			UpgradeUntil: Bluray2160p,
 		},
@@ -153,7 +162,7 @@ var Profiles = map[string]Profile{
 
 // ProfileNames returns the available profile names in display order.
 func ProfileNames() []string {
-	return []string{"720p", "1080p", "4k", "remux"}
+	return []string{"720p", "1080p", "4k", "4k-only", "remux"}
 }
 
 // LookupProfile returns a profile by name, or false if not found.

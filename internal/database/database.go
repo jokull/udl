@@ -110,6 +110,16 @@ CREATE TABLE IF NOT EXISTS episodes (
     UNIQUE(series_id, season, episode)
 );
 
+-- Quality profile overrides. -1 means "any": (-1, -1) is the whole series,
+-- (2, -1) is season 2. NULL would defeat the primary key.
+CREATE TABLE IF NOT EXISTS profile_overrides (
+    series_id INTEGER NOT NULL REFERENCES series(id),
+    season INTEGER NOT NULL DEFAULT -1,
+    episode INTEGER NOT NULL DEFAULT -1,
+    profile TEXT NOT NULL,
+    PRIMARY KEY (series_id, season, episode)
+);
+
 CREATE TABLE IF NOT EXISTS indexers (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -1476,6 +1486,9 @@ func (db *DB) RemoveSeries(id int64) error {
 		// Delete episodes first (foreign key would block otherwise).
 		if _, err := tx.Exec(`DELETE FROM episodes WHERE series_id = ?`, id); err != nil {
 			return fmt.Errorf("delete episodes: %w", err)
+		}
+		if _, err := tx.Exec(`DELETE FROM profile_overrides WHERE series_id = ?`, id); err != nil {
+			return fmt.Errorf("delete profile overrides: %w", err)
 		}
 		res, err := tx.Exec(`DELETE FROM series WHERE id = ?`, id)
 		if err != nil {

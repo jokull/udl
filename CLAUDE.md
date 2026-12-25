@@ -162,7 +162,7 @@ Traps this codebase has already fallen into, worth remembering:
 
 ## Conventions
 
-- **Quality profiles:** 720p, 1080p (default), 4k, remux — each sets min/preferred/upgrade_until
+- **Quality profiles:** 720p, 1080p (default), 4k, 4k-only, remux — each sets min/preferred/upgrade_until
 - **File naming is hardcoded** — folders use spaces, filenames use dots: `Movie.Year.Quality.ext`, `Show.S01E01.Title.Quality.ext`
 - **No torrents, no custom naming templates** — permanent scope exclusions
 - **Title matching:** `cleanTitle()` in searcher.go strips to pure alphanumeric lowercase, exact equality
