@@ -18,6 +18,8 @@ type Conn struct {
 	conn   net.Conn
 	reader *bufio.Reader
 	writer *bufio.Writer
+
+	idleSince time.Time // set when returned to the pool
 }
 
 const dialTimeout = 30 * time.Second

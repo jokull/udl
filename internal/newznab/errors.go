@@ -3,6 +3,7 @@ package newznab
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 )
 
@@ -35,10 +36,16 @@ func (e *Error) Error() string {
 		return "<nil>"
 	}
 	if e.Op == "" {
-		return fmt.Sprintf("%s: %v", e.Kind, e.Err)
+		return redact(fmt.Sprintf("%s: %v", e.Kind, e.Err))
 	}
-	return fmt.Sprintf("%s %s: %v", e.Kind, e.Op, e.Err)
+	return redact(fmt.Sprintf("%s %s: %v", e.Kind, e.Op, e.Err))
 }
+
+var urlQuery = regexp.MustCompile(`(https?://[^\s"?&]*)[?&][^\s"]*`)
+
+// redact drops the query from any URL in a message. Indexers put the account's
+// API key there under various names, and errors end up in logs and the UI.
+func redact(msg string) string { return urlQuery.ReplaceAllString(msg, "$1?…") }
 
 func (e *Error) Unwrap() error { return e.Err }
 

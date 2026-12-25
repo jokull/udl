@@ -871,13 +871,13 @@ func (db *DB) GetEpisode(id int64) (*Episode, error) {
 	var ep Episode
 	err := db.QueryRow(
 		`SELECT e.id, e.series_id, e.season, e.episode, e.title, e.air_date,
-		        e.monitored, e.status, e.quality, e.file_path, s.title
+		        e.monitored, e.status, e.quality, e.file_path, s.title, s.tvdb_id
 		 FROM episodes e
 		 JOIN series s ON s.id = e.series_id
 		 WHERE e.id = ?`, id,
 	).Scan(&ep.ID, &ep.SeriesID, &ep.Season, &ep.Episode,
 		&ep.Title, &ep.AirDate, &ep.Monitored, &ep.Status, &ep.Quality, &ep.FilePath,
-		&ep.SeriesTitle)
+		&ep.SeriesTitle, &ep.TvdbID)
 	if err != nil {
 		return nil, err
 	}
@@ -2103,6 +2103,17 @@ func (db *DB) SetMediaDownloadError(category string, id int64, errMsg string) er
 		WHERE id = ?`, table),
 		errMsg, id,
 	)
+	return err
+}
+
+// TouchDownload restarts an item's stuck timer. An item waiting to retry is not
+// stuck, and resetting it would download again what is already on disk.
+func (db *DB) TouchDownload(category string, mediaID int64) error {
+	table := "movies"
+	if category == "episode" {
+		table = "episodes"
+	}
+	_, err := db.Exec(fmt.Sprintf(`UPDATE %s SET download_started_at = datetime('now') WHERE id = ?`, table), mediaID)
 	return err
 }
 

@@ -2592,10 +2592,12 @@ func (s *Service) TVDelete(args *TVDeleteArgs, reply *TVDeleteReply) error {
 
 		if args.Execute {
 			if err := os.Remove(ep.FilePath.String); err != nil && !os.IsNotExist(err) {
+				// Still on disk: keep the record, or it would be downloaded again.
 				s.log.Warn("TVDelete: failed to remove file", "path", ep.FilePath.String, "err", err)
-			} else {
-				item.Deleted = true
+				reply.Items = append(reply.Items, item)
+				continue
 			}
+			item.Deleted = true
 
 			if singleEpisode {
 				// Single episode: keep monitored, just reset to wanted.
@@ -2660,10 +2662,12 @@ func (s *Service) LibraryPrune(args *LibraryPruneArgs, reply *LibraryPruneReply)
 
 		if args.Execute {
 			if err := os.Remove(ep.FilePath.String); err != nil && !os.IsNotExist(err) {
+				// Still on disk: keep the record, or it would be downloaded again.
 				s.log.Warn("LibraryPrune: failed to remove file", "path", ep.FilePath.String, "err", err)
-			} else {
-				item.Deleted = true
+				reply.Items = append(reply.Items, item)
+				continue
 			}
+			item.Deleted = true
 			if err := s.db.ResetEpisodeFile(ep.ID); err != nil {
 				s.log.Warn("LibraryPrune: failed to reset episode", "id", ep.ID, "err", err)
 			}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jokull/udl/internal/quality"
 )
@@ -73,10 +74,14 @@ func EpisodePath(root, series string, year, season, episode int, epTitle string,
 	seasonFolder := fmt.Sprintf("Season %02d", season)
 
 	var filename string
+	prefix := fmt.Sprintf("%s.S%02dE%02d", dotSeparated(series), season, episode)
+	suffix := "." + q.String() + ext
+	// A long episode title gives way; the parts that identify the file do not.
+	epTitle = truncateBytes(dotSeparated(epTitle), max(0, maxFilename-len(prefix)-1-len(suffix)))
 	if epTitle != "" {
-		filename = fmt.Sprintf("%s.S%02dE%02d.%s.%s%s", dotSeparated(series), season, episode, dotSeparated(epTitle), q.String(), ext)
+		filename = prefix + "." + epTitle + suffix
 	} else {
-		filename = fmt.Sprintf("%s.S%02dE%02d.%s%s", dotSeparated(series), season, episode, q.String(), ext)
+		filename = prefix + suffix
 	}
 
 	return filepath.Join(root, seriesFolder, seasonFolder, filename)
@@ -96,7 +101,8 @@ var ErrDestExists = fmt.Errorf("organize: destination already exists")
 // Import moves a file from src to dst, creating directories as needed.
 // Tries rename first (instant on same filesystem, works on exFAT),
 // then hardlink, then copy+delete as last resort.
-// Returns ErrDestExists if the destination file already exists.
+// An existing file at dst is replaced, but only once the new one is complete:
+// a failed import must not cost the copy already in the library.
 func Import(src, dst string) error {
 	return ImportCtx(context.Background(), src, dst)
 }
@@ -107,13 +113,6 @@ func Import(src, dst string) error {
 // atomic and effectively instantaneous, so they never block long enough to
 // observe cancellation.
 func ImportCtx(ctx context.Context, src, dst string) error {
-	// Remove existing file at destination (upgrade / re-download).
-	if _, err := os.Stat(dst); err == nil {
-		if err := os.Remove(dst); err != nil {
-			return fmt.Errorf("organize: remove existing %s: %w", dst, err)
-		}
-	}
-
 	// Create parent directories.
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return fmt.Errorf("organize: mkdir %s: %w", filepath.Dir(dst), err)
@@ -224,7 +223,11 @@ func CleanStaleTmpFiles(roots ...string) int {
 }
 
 // IsMediaFile returns true for common video file extensions.
+// macOS "._" sidecars carry the video's extension but hold only metadata.
 func IsMediaFile(path string) bool {
+	if strings.HasPrefix(filepath.Base(path), "._") {
+		return false
+	}
 	ext := strings.ToLower(filepath.Ext(path))
 	return mediaExtensions[ext]
 }
@@ -240,10 +243,22 @@ func IsSubtitleFile(path string) bool {
 // Caps at 200 chars. May return empty string for empty input.
 func SanitizeTitle(title string) string {
 	result := strings.TrimSpace(problematicChars.Replace(title))
-	if len(result) > 200 {
-		result = result[:200]
+	return truncateBytes(result, 200)
+}
+
+// maxFilename leaves room under the filesystem's 255 bytes for the suffixes
+// added later: ".en.srt" and the temporary name used while copying.
+const maxFilename = 235
+
+// truncateBytes cuts s to at most n bytes without splitting a character.
+func truncateBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
 	}
-	return result
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return strings.TrimRight(s[:n], " .")
 }
 
 // dotSeparated converts a space-separated title to dot-separated for filenames.

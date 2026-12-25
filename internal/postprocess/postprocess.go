@@ -74,6 +74,7 @@ var cleanupExtensions = map[string]bool{
 	".nfo":  true,
 	".nzb":  true,
 	".rar":  true,
+	".7z":   true,
 }
 
 // isAppleDouble returns true if the filename is a macOS AppleDouble resource fork file.
@@ -116,7 +117,8 @@ func HasPar2() bool {
 // renameByMagic checks files without recognized extensions and renames them
 // based on their magic bytes. This handles obfuscated NZBs where filenames
 // are generic (file_0, file_1, etc.).
-func renameByMagic(dir string, log *slog.Logger) error {
+// A non-empty only limits it to files of that detected type.
+func renameByMagic(dir, only string, log *slog.Logger) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -124,6 +126,9 @@ func renameByMagic(dir string, log *slog.Logger) error {
 
 	for _, entry := range entries {
 		if entry.IsDir() || isAppleDouble(entry.Name()) {
+			continue
+		}
+		if only != "" && detectExtension(filepath.Join(dir, entry.Name())) != only {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(entry.Name()))
@@ -137,6 +142,9 @@ func renameByMagic(dir string, log *slog.Logger) error {
 		newExt := detectExtension(path)
 		if newExt == "" {
 			continue
+		}
+		if newExt == ".7z" && ext == ".001" {
+			continue // first volume of a split archive; the number matters
 		}
 
 		newPath := path + newExt
@@ -172,6 +180,10 @@ func detectExtension(path string) string {
 	// RAR archive
 	if n >= 7 && string(buf[:4]) == "Rar!" {
 		return ".rar"
+	}
+	// 7-Zip archive
+	if n >= 6 && string(buf[:6]) == "7z\xbc\xaf\x27\x1c" {
+		return ".7z"
 	}
 	// PAR2
 	if n >= 8 && string(buf[:4]) == "PAR2" {
@@ -383,7 +395,9 @@ func Process(ctx context.Context, dir string, log *slog.Logger, progressFn Progr
 			log.Info("PAR2-based rename complete", "renamed", n)
 		}
 
-		if err := renameByMagic(dir, log); err != nil {
+		// Only the PAR2 files: repair looks for the others under the names in
+		// the manifest, so those keep them until it is done.
+		if err := renameByMagic(dir, ".par2", log); err != nil {
 			log.Warn("rename by magic failed", "error", err)
 		}
 
@@ -419,9 +433,8 @@ func Process(ctx context.Context, dir string, log *slog.Logger, progressFn Progr
 					log.Info("segments failed, skipping verify — going straight to PAR2 repair",
 						"failed_segments", opts.FailedSegments)
 					if err := par2Repair(ctx, par2File, log, progressFn); err != nil {
-						hasRAR, _ := findRARFiles(dir)
-						if len(hasRAR) > 0 {
-							log.Warn("PAR2 repair failed but RAR files exist, continuing to extraction", "error", err)
+						if hasArchive(dir, log) {
+							log.Warn("PAR2 repair failed but archives exist, continuing to extraction", "error", err)
 						} else {
 							result.Success = false
 							result.Error = fmt.Sprintf("PAR2 repair failed: %v", err)
@@ -434,9 +447,8 @@ func Process(ctx context.Context, dir string, log *slog.Logger, progressFn Progr
 					// Unknown segment health (resume from crash) — full verify + repair.
 					needsRepair, err := par2Verify(ctx, par2File, log, progressFn)
 					if err != nil {
-						hasRAR, _ := findRARFiles(dir)
-						if len(hasRAR) > 0 {
-							log.Warn("PAR2 verify failed but RAR files exist, continuing to extraction", "error", err)
+						if hasArchive(dir, log) {
+							log.Warn("PAR2 verify failed but archives exist, continuing to extraction", "error", err)
 						} else {
 							result.Success = false
 							result.Error = fmt.Sprintf("PAR2 verify failed: %v", err)
@@ -458,6 +470,9 @@ func Process(ctx context.Context, dir string, log *slog.Logger, progressFn Progr
 			} else {
 				log.Info("no PAR2 files found, skipping verify/repair")
 			}
+			if err := renameByMagic(dir, "", log); err != nil {
+				log.Warn("rename by magic failed", "error", err)
+			}
 			report("par2", 40)
 			writeStage(dir, "par2-done")
 		}
@@ -469,7 +484,7 @@ func Process(ctx context.Context, dir string, log *slog.Logger, progressFn Progr
 		return nil, fmt.Errorf("post-processing canceled: %w", err)
 	}
 
-	// Stage 2: RAR extraction
+	// Stage 2: archive extraction
 	if !stageAtLeast(stage, "extracted") {
 		report("extracting", 40)
 		rarFiles, err := findRARFiles(dir)
@@ -503,7 +518,35 @@ func Process(ctx context.Context, dir string, log *slog.Logger, progressFn Progr
 				log.Info("extracted files from RAR", "count", len(extracted), "files", extracted)
 			}
 		} else {
-			log.Info("no RAR archives found, skipping extraction")
+			log.Info("no RAR archives found")
+		}
+		sevenZips, err := find7zFiles(dir)
+		if err != nil {
+			log.Warn("error searching for 7z files", "error", err)
+		}
+		for _, archive := range sevenZips {
+			log.Info("extracting 7z archive", "file", archive)
+			total := dirSize(dir)
+			extracted, err := extract7z(ctx, archive, dir, opts.Password, func(written int64) {
+				if total > 0 {
+					report("extracting", min(90, 40+50*float64(written)/float64(total)))
+				}
+			})
+			if err != nil {
+				result.Error = fmt.Sprintf("7z extraction failed: %v", err)
+				err = fmt.Errorf("7z extraction failed for %s: %w", archive, err)
+				if is7zPermanent(err) {
+					return result, &PermanentError{Err: err}
+				}
+				return result, err
+			}
+			log.Info("extracted files from 7z", "count", len(extracted), "files", extracted)
+		}
+		if len(rarFiles)+len(sevenZips) > 0 {
+			// What was packed may itself have a scrambled name.
+			if err := renameByMagic(dir, "", log); err != nil {
+				log.Warn("rename by magic failed", "error", err)
+			}
 		}
 		report("extracting", 90)
 		writeStage(dir, "extracted")
@@ -594,7 +637,7 @@ const par2Timeout = 30 * time.Minute
 func par2Verify(ctx context.Context, par2File string, log *slog.Logger, progressFn ProgressFn) (needsRepair bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, par2Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "par2", "verify", par2File)
+	cmd := exec.CommandContext(ctx, "par2", par2Args("verify", par2File)...)
 	output, err := runPar2WithProgress(cmd, "par2 verify", progressFn, 0, 15)
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
@@ -613,16 +656,72 @@ func par2Verify(ctx context.Context, par2File string, log *slog.Logger, progress
 	return false, nil
 }
 
-// par2Repair runs par2 repair on a PAR2 file.
+// par2Args names every downloaded file, not just the index: par2 otherwise only
+// looks for files under their manifest names, and calls a scrambled one missing.
+func par2Args(op, par2File string) []string {
+	args := []string{op, par2File}
+	entries, _ := os.ReadDir(filepath.Dir(par2File))
+	for _, e := range entries {
+		path := filepath.Join(filepath.Dir(par2File), e.Name())
+		if e.Type().IsRegular() && !strings.HasPrefix(e.Name(), ".") && path != par2File {
+			args = append(args, path)
+		}
+	}
+	return args
+}
+
+// removeRepairLeftovers deletes the damaged originals par2 leaves beside the
+// files it rebuilt. They are as large as the good copy and would be mistaken
+// for it once renamed by content.
+func removeRepairLeftovers(dir string, log *slog.Logger) {
+	index, err := findPAR2File(dir)
+	if err != nil || index == "" {
+		return
+	}
+	entries, err := par2.ParseFile(index)
+	if err != nil {
+		return
+	}
+	rebuilt := make(map[string]bool)
+	lengths := make(map[int64]bool)
+	for _, e := range entries {
+		if info, err := os.Stat(filepath.Join(dir, e.Name)); err == nil && info.Size() == e.Length {
+			rebuilt[e.Name] = true
+			lengths[e.Length] = true
+		}
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		name := f.Name()
+		info, err := f.Info()
+		if err != nil || !f.Type().IsRegular() || rebuilt[name] || strings.HasSuffix(strings.ToLower(name), ".par2") {
+			continue
+		}
+		backupOf := strings.TrimRight(name, "0123456789")
+		isBackup := backupOf != name && rebuilt[strings.TrimSuffix(backupOf, ".")]
+		if isBackup || lengths[info.Size()] {
+			log.Info("removing damaged original left by repair", "file", name)
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+}
+
+// par2Repair runs par2 repair on a PAR2 file. Damage beyond repair is a
+// PermanentError: the same files will not repair next time either.
 func par2Repair(ctx context.Context, par2File string, log *slog.Logger, progressFn ProgressFn) error {
 	ctx, cancel := context.WithTimeout(ctx, par2Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "par2", "repair", par2File)
+	cmd := exec.CommandContext(ctx, "par2", par2Args("repair", par2File)...)
 	output, err := runPar2WithProgress(cmd, "par2 repair", progressFn, 15, 40)
 	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 2 {
+			return &PermanentError{Err: fmt.Errorf("par2 repair: not enough recovery data: %s", output)}
+		}
 		return fmt.Errorf("par2 repair failed: %s: %w", string(output), err)
 	}
 	log.Debug("par2 repair output", "output", string(output))
+	removeRepairLeftovers(filepath.Dir(par2File), log)
 	return nil
 }
 
@@ -738,6 +837,15 @@ func findRARFiles(dir string) ([]string, error) {
 	}
 
 	return result, nil
+}
+
+// hasArchive reports whether there is something to unpack despite a failed
+// repair; the damage may be in a file that does not matter.
+func hasArchive(dir string, log *slog.Logger) bool {
+	_ = renameByMagic(dir, "", log)
+	rars, _ := findRARFiles(dir)
+	sevenZips, _ := find7zFiles(dir)
+	return len(rars)+len(sevenZips) > 0
 }
 
 // isFirstPart checks if a filename is the first part of a multi-volume RAR archive.
@@ -883,6 +991,11 @@ func shouldCleanup(filename string) bool {
 
 	// Check known cleanup extensions
 	if cleanupExtensions[ext] {
+		return true
+	}
+
+	// Check for .7z.001, .7z.002, etc.
+	if sevenZipVolume.MatchString(filename) {
 		return true
 	}
 

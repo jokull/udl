@@ -60,7 +60,8 @@ type Downloader struct {
 	stop          chan struct{}
 	stopOnce      sync.Once
 	paused        atomic.Bool
-	ppRetryAfter  map[string]time.Time // category:mediaID → earliest retry time
+	ppMu          sync.Mutex
+	ppRetry       map[string]*backoff.Gate // category:mediaID → post-processing backoff
 	// downloadWorkers is the number of concurrent download worker goroutines.
 	// Defaults to 4; configurable via daemon.download_workers.
 	downloadWorkers int
@@ -114,7 +115,7 @@ func NewDownloader(svc *Service, log *slog.Logger) *Downloader {
 		downloadCh:      make(chan database.QueueItem, 32),
 		postProcessCh:   make(chan database.QueueItem, 8),
 		stop:            make(chan struct{}),
-		ppRetryAfter:    make(map[string]time.Time),
+		ppRetry:         make(map[string]*backoff.Gate),
 		downloadWorkers: cfg.Daemon.DownloadWorkers,
 		plexFetch:       newPlexFetcher(),
 		plexRetry:       make(map[string]*plexRetryState),
@@ -130,7 +131,7 @@ func NewDownloaderWithEngine(svc *Service, engine DownloadEngine) *Downloader {
 		downloadCh:      make(chan database.QueueItem, 32),
 		postProcessCh:   make(chan database.QueueItem, 8),
 		stop:            make(chan struct{}),
-		ppRetryAfter:    make(map[string]time.Time),
+		ppRetry:         make(map[string]*backoff.Gate),
 		downloadWorkers: 4,
 		plexFetch:       newPlexFetcher(),
 		plexRetry:       make(map[string]*plexRetryState),
@@ -291,10 +292,9 @@ func (d *Downloader) processItem(ctx context.Context, item database.QueueItem) {
 		return // no longer active
 	}
 
-	// Back off on post_processing retries: if a transient error is set, wait 2 minutes.
+	// Back off on post_processing retries after a transient error.
 	if item.Status == "post_processing" && item.ErrorMsg.Valid && strings.Contains(item.ErrorMsg.String, "(retrying)") {
-		key := fmt.Sprintf("%s:%d", item.Category, item.MediaID)
-		if t, ok := d.ppRetryAfter[key]; ok && time.Now().Before(t) {
+		if !d.ppGate(item).Until().IsZero() {
 			return
 		}
 	}
@@ -448,6 +448,9 @@ func (d *Downloader) processPostProcessing(ctx context.Context, item database.Qu
 	}
 	if currentStatus != "post_processing" {
 		return // no longer in post_processing
+	}
+	if !d.ppGate(item).Until().IsZero() {
+		return // failed recently; the watchdog will bring it back
 	}
 
 	d.svc.log.Info("post-process worker: processing", "category", item.Category, "media_id", item.MediaID, "title", item.Title)
@@ -1194,22 +1197,31 @@ func (d *Downloader) postProcessImportComplete(ctx context.Context, item databas
 			// definitively bad. Blocklist it and immediately try an alternative release.
 			return d.failAndRetryAs(item, failure.Content, fmt.Sprintf("post-processing: %v", err), downloadDir)
 		}
-		// Transient error — leave in post_processing status for retry.
-		// Checkpoints ensure completed stages won't re-run.
-		key := fmt.Sprintf("%s:%d", item.Category, item.MediaID)
-		d.ppRetryAfter[key] = time.Now().Add(2 * time.Minute)
-		d.svc.log.Warn("post-processing failed (will retry in 2m)", "title", item.Title, "error", err)
-		_ = d.svc.db.SetMediaDownloadError(item.Category, item.MediaID, fmt.Sprintf("post-processing (retrying): %v", err))
-		return err
+		if ctx.Err() != nil {
+			return err // shutting down; startup resumes it
+		}
+		// Possibly transient: try again from the last completed stage. If it
+		// keeps failing the release is the problem.
+		if d.ppGate(item).Fails() >= maxPPRetries {
+			d.ppGate(item).Succeed()
+			return d.failAndRetryAs(item, failure.Content, fmt.Sprintf("post-processing: %v", err), downloadDir)
+		}
+		return d.deferPostProcessing(item, fmt.Errorf("post-processing: %w", err))
 	}
 	if !result.Success {
 		return d.failAndRetryAs(item, failure.Content, fmt.Sprintf("post-processing failed: %s", result.Error), downloadDir)
 	}
 	if len(result.MediaFiles) == 0 {
+		// The directory is about to go; its contents say why nothing was found.
+		d.svc.log.Warn("no media files in download", "title", item.Title, "files", describeDir(downloadDir))
 		return d.failAndRetryAs(item, failure.Content, "no media files found after post-processing", downloadDir)
 	}
 
 	mainMedia := result.MediaFiles[0]
+	if reason := implausibleMedia(mainMedia, item.SizeBytes.Int64); reason != "" {
+		d.svc.log.Warn("not importing", "title", item.Title, "reason", reason, "files", describeDir(downloadDir))
+		return d.failAndRetryAs(item, failure.Content, reason, downloadDir)
+	}
 
 	nzbName := ""
 	if item.NzbName.Valid {
@@ -1220,10 +1232,81 @@ func (d *Downloader) postProcessImportComplete(ctx context.Context, item databas
 
 	dstPath, err := d.importToLibrary(ctx, item, mainMedia, result.SubtitleFiles, q)
 	if err != nil {
-		return d.failAs(item, failure.Local, err.Error(), downloadDir)
+		// The download is good and the trouble is ours (full disk, permissions,
+		// unmounted library). Keep it: fetching it again would not help.
+		if ctx.Err() != nil {
+			return err
+		}
+		return d.deferPostProcessing(item, err)
 	}
 
 	return d.completeDownload(item, q, dstPath, downloadDir)
+}
+
+// ppRetryPolicy spaces out post-processing retries. An import may copy many
+// gigabytes before failing, so it must not repeat every few minutes.
+var ppRetryPolicy = backoff.Policy{Base: 2 * time.Minute, Max: time.Hour}
+
+// maxPPRetries is how often unpacking is retried before giving up on a release.
+// Failed imports have no limit: those are never the release's fault.
+const maxPPRetries = 3
+
+func (d *Downloader) ppGate(item database.QueueItem) *backoff.Gate {
+	key := fmt.Sprintf("%s:%d", item.Category, item.MediaID)
+	d.ppMu.Lock()
+	defer d.ppMu.Unlock()
+	g := d.ppRetry[key]
+	if g == nil {
+		g = &backoff.Gate{}
+		d.ppRetry[key] = g
+	}
+	return g
+}
+
+// deferPostProcessing leaves a finished download in place to be tried again.
+func (d *Downloader) deferPostProcessing(item database.QueueItem, err error) error {
+	pause := d.ppGate(item).Fail(ppRetryPolicy, 0)
+	d.svc.log.Warn("post-processing failed, will retry", "title", item.Title, "in", pause.Round(time.Second), "error", err)
+	// Not SetMediaDownloadError: that marks the item failed, and nothing retries it.
+	_ = d.svc.db.UpdateMediaPhaseLabel(item.Category, item.MediaID, fmt.Sprintf("(retrying) %v", err))
+	_ = d.svc.db.TouchDownload(item.Category, item.MediaID)
+	return err
+}
+
+// implausibleMedia says why a file cannot be the video that was downloaded, or
+// "". When the real one is missing, what remains is often the sample.
+func implausibleMedia(path string, downloadBytes int64) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "" // the import will report it
+	}
+	if info.Size() == 0 {
+		return "video file is empty"
+	}
+	// A download too small to be a video says nothing about its contents.
+	if downloadBytes > 100<<20 && info.Size() < downloadBytes/5 {
+		return fmt.Sprintf("largest video is %s of a %s download, probably a sample",
+			formatBytes(info.Size()), formatBytes(downloadBytes))
+	}
+	return ""
+}
+
+// describeDir lists a download's files and sizes for the log.
+func describeDir(dir string) []string {
+	const limit = 12
+	entries, _ := os.ReadDir(dir)
+	var out []string
+	for i, e := range entries {
+		if i == limit {
+			return append(out, fmt.Sprintf("and %d more", len(entries)-limit))
+		}
+		size := int64(0)
+		if info, err := e.Info(); err == nil {
+			size = info.Size()
+		}
+		out = append(out, fmt.Sprintf("%s (%s)", e.Name(), formatBytes(size)))
+	}
+	return out
 }
 
 // importToLibrary imports a media file (and optional subtitles) to the library.
@@ -1302,6 +1385,8 @@ func (d *Downloader) completeDownload(item database.QueueItem, q quality.Quality
 	if err := d.svc.db.CompleteDownloadTx(item.Category, item.MediaID, item.Title, nzbName, q.String()); err != nil {
 		return fmt.Errorf("complete download transaction: %w", err)
 	}
+
+	d.ppGate(item).Succeed()
 
 	if err := os.RemoveAll(downloadDir); err != nil {
 		d.svc.log.Warn("failed to remove download directory", "dir", downloadDir, "error", err)

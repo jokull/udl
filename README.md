@@ -599,7 +599,7 @@ No configurable naming templates. This is the way.
 ```
 Search indexers → Score & filter releases (or LLM pick) → Fetch NZB
   → NNTP segment download (connection pooling, retry, backoff)
-  → yEnc decode → PAR2 verify/repair → RAR extract
+  → yEnc decode → PAR2 verify/repair → RAR/7z extract
   → Magic byte detection (handles obfuscated filenames)
   → Import to library with canonical naming
 ```

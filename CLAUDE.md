@@ -31,7 +31,7 @@ codesign --force --sign "UDL" ~/bin/udl && launchctl load ~/Library/LaunchAgents
 - **CLI ↔ Daemon** via `net/rpc` over Unix socket (`~/.config/udl/udl.sock`)
 - **Web UI** at `udl.plex.uno` (Caddy reverse proxy → localhost:9876), htmx + SSE
 - **Daemon** runs: episode search (air-date-driven, 2m tick), movie search sweep (6h), downloader (polls queue every 5s)
-- **Download pipeline:** fetch NZB → parse → NNTP segment download → yEnc decode → PAR2 verify/repair → RAR extract → cleanup → import to library
+- **Download pipeline:** fetch NZB → parse → NNTP segment download → yEnc decode → PAR2 verify/repair → RAR/7z extract → cleanup → import to library
 - **Plex download pipeline:** probe → verified 2 MiB range blocks into a persistent `.part` (+ `.meta.json` resume sidecar) → exact-size check → rename → import. Interruptions resume from the last verified block; the partial is only discarded on terminal failures or after the retry budget is spent.
 - **Failure taxonomy (`internal/failure`):** every failure carries a class — `content`,
   `manual`, `missing`, `transport`, `permission`, `local`, `client`, `unknown`. Only
@@ -75,7 +75,7 @@ internal/
                           checks, resource identity, per-block resume sidecar)
   organize/               File renaming + import (hardcoded Plex-compatible naming)
   par2/                   PAR2 binary parser (FileDesc packets, hash16k matching)
-  postprocess/            PAR2 rename + verify (par2), RAR (rardecode), cleanup
+  postprocess/            PAR2 rename + verify (par2), RAR (rardecode) and 7z (sevenzip) unpacking, cleanup
   tmdb/                   TMDB API wrapper (movies, TV, TVDB/IMDB cross-refs)
   plex/                   Plex friend-server availability check
   migrate/                Sonarr/Radarr import commands
@@ -86,7 +86,7 @@ internal/
 ## Key Dependencies
 
 - Go 1.24, `modernc.org/sqlite` (pure Go, no CGo), `spf13/cobra`, `cyruzin/golang-tmdb`
-- `nwaples/rardecode` v2 for RAR, `golang.org/x/text` for unicode normalization
+- `nwaples/rardecode` v2 for RAR, `bodgit/sevenzip` for 7z, `golang.org/x/text` for unicode normalization
 - External: `par2` (brew install) for PAR2 verify/repair
 
 ## Production Environment

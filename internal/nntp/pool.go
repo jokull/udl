@@ -22,6 +22,11 @@ type ProviderConfig struct {
 	Level       int // 0 = primary, 1 = fill
 }
 
+// maxIdle is how long an unused connection is trusted. Providers drop idle ones
+// silently, and a segment that draws several dead connections in a row counts
+// as missing.
+const maxIdle = 45 * time.Second
+
 // Pool manages a pool of NNTP connections to a single provider.
 type Pool struct {
 	config ProviderConfig
@@ -67,6 +72,10 @@ func (p *Pool) Get(ctx context.Context) (*Conn, error) {
 				// nil sentinel from Return() — a slot freed up, retry.
 				continue
 			}
+			if time.Since(c.idleSince) > maxIdle {
+				p.Return(c)
+				continue
+			}
 			return c, nil
 		default:
 		}
@@ -103,6 +112,10 @@ func (p *Pool) Get(ctx context.Context) (*Conn, error) {
 				// nil sentinel from Return() — a slot freed up, retry.
 				continue
 			}
+			if time.Since(c.idleSince) > maxIdle {
+				p.Return(c)
+				continue
+			}
 			return c, nil
 		}
 	}
@@ -114,6 +127,7 @@ func (p *Pool) Put(conn *Conn) {
 		return
 	}
 	p.gate.Succeed()
+	conn.idleSince = time.Now()
 	select {
 	case p.conns <- conn:
 	default:
