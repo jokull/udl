@@ -144,7 +144,7 @@ type cleanupArgs struct {
 	Rename  bool `doc:"Fix the names of misnamed files"`
 	Delete  bool `doc:"Delete files UDL does not track"`
 	Execute bool `doc:"Do it, and set missing files back to wanted; without it nothing changes"`
-	Confirm int  `min:"0" doc:"How many untracked files may be deleted, needed for more than 10"`
+	Confirm int  `min:"0" remote:"-" doc:"How many untracked files may be deleted, needed for more than 10"`
 	All     bool `doc:"List every untracked file instead of a summary per folder"`
 }
 

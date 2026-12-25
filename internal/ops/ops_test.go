@@ -42,6 +42,27 @@ func TestLocalOnly(t *testing.T) {
 	}
 }
 
+// Arguments that lift a safety limit or aim at any folder are for the owner's
+// own terminal.
+func TestArgumentsAgentsDoNotGet(t *testing.T) {
+	kept := map[string][]string{
+		"library.cleanup": {"confirm"}, "nzb.grab": {"output_dir"},
+		"shadow.manifest": {"force"}, "plex.libraries": {"audio", "probe", "rate"},
+	}
+	for _, o := range All() {
+		offered := o.Schema()["properties"].(map[string]any)
+		for _, name := range kept[o.Name] {
+			if offered[name] != nil {
+				t.Errorf("%s offers %s to agents", o.Name, name)
+			}
+		}
+		delete(kept, o.Name)
+	}
+	if len(kept) > 0 {
+		t.Errorf("no such operations: %v", kept)
+	}
+}
+
 // Results are printed as JSON and sent to remote callers. Links from indexers
 // and friends' servers carry their keys, so no field that sounds like one may
 // be shown unless it is listed here.
