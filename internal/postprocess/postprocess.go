@@ -670,38 +670,31 @@ func par2Args(op, par2File string) []string {
 	return args
 }
 
+// par2Source matches par2's report of a damaged file it took data from. An
+// intact file under another name is renamed instead, and reads "is a match for".
+var par2Source = regexp.MustCompile(`File: "([^"]+)" - found \d+ of \d+ data blocks from "([^"]+)"`)
+
 // removeRepairLeftovers deletes the damaged originals par2 leaves beside the
 // files it rebuilt. They are as large as the good copy and would be mistaken
-// for it once renamed by content.
-func removeRepairLeftovers(dir string, log *slog.Logger) {
-	index, err := findPAR2File(dir)
-	if err != nil || index == "" {
-		return
-	}
-	entries, err := par2.ParseFile(index)
-	if err != nil {
-		return
-	}
-	rebuilt := make(map[string]bool)
-	lengths := make(map[int64]bool)
-	for _, e := range entries {
-		if info, err := os.Stat(filepath.Join(dir, e.Name)); err == nil && info.Size() == e.Length {
-			rebuilt[e.Name] = true
-			lengths[e.Length] = true
-		}
-	}
-	files, _ := os.ReadDir(dir)
-	for _, f := range files {
-		name := f.Name()
-		info, err := f.Info()
-		if err != nil || !f.Type().IsRegular() || rebuilt[name] || strings.HasSuffix(strings.ToLower(name), ".par2") {
+// for it once renamed by content. Only files par2 names are touched: other
+// volumes may well have the same size.
+func removeRepairLeftovers(dir string, output []byte, log *slog.Logger) {
+	for _, m := range par2Source.FindAllSubmatch(output, -1) {
+		damaged, rebuilt := filepath.Base(string(m[1])), filepath.Base(string(m[2]))
+		if damaged == rebuilt {
 			continue
 		}
-		backupOf := strings.TrimRight(name, "0123456789")
-		isBackup := backupOf != name && rebuilt[strings.TrimSuffix(backupOf, ".")]
-		if isBackup || lengths[info.Size()] {
-			log.Info("removing damaged original left by repair", "file", name)
-			_ = os.Remove(filepath.Join(dir, name))
+		if _, err := os.Stat(filepath.Join(dir, rebuilt)); err != nil {
+			continue
+		}
+		log.Info("removing damaged original left by repair", "file", damaged, "rebuilt", rebuilt)
+		_ = os.Remove(filepath.Join(dir, damaged))
+	}
+	// A damaged file already under its own name is kept as name.1, name.2, ...
+	backups, _ := filepath.Glob(filepath.Join(dir, "*.[0-9]"))
+	for _, path := range backups {
+		if _, err := os.Stat(strings.TrimSuffix(path, filepath.Ext(path))); err == nil {
+			_ = os.Remove(path)
 		}
 	}
 }
@@ -721,7 +714,7 @@ func par2Repair(ctx context.Context, par2File string, log *slog.Logger, progress
 		return fmt.Errorf("par2 repair failed: %s: %w", string(output), err)
 	}
 	log.Debug("par2 repair output", "output", string(output))
-	removeRepairLeftovers(filepath.Dir(par2File), log)
+	removeRepairLeftovers(filepath.Dir(par2File), output, log)
 	return nil
 }
 

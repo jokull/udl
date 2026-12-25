@@ -139,3 +139,21 @@ func TestRealDownload(t *testing.T) {
 		t.Error("no media files")
 	}
 }
+
+// Volumes of another archive set often have the same size as a repaired file.
+func TestRepairKeepsUnrelatedFilesOfTheSameSize(t *testing.T) {
+	dir, _ := damagedDownload(t, "abc", "zzz", 1_500_000)
+	other := filepath.Join(dir, "other.part2.dat")
+	if err := os.WriteFile(other, bytes.Repeat([]byte("x"), 3_000_000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := par2Repair(context.Background(), filepath.Join(dir, "idx.par2"), quiet, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Error("deleted a file that has nothing to do with the repair")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "zzz")); err == nil {
+		t.Error("damaged original left behind")
+	}
+}
