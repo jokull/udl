@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,8 +27,7 @@ type Client struct {
 	serversErr  error
 	serversOnce sync.Once
 	ownedServer *Server
-	ownedErr    error
-	ownedOnce   sync.Once
+	ownedMu     sync.Mutex
 	mu          sync.Mutex // protects episodeCache only
 
 	// limiter throttles outgoing requests when set (see SetRateLimit).
@@ -528,40 +528,75 @@ func (c *Client) GetDownloadInfo(match MediaMatch) (*DownloadInfo, error) {
 	}, nil
 }
 
-// ScanLibrary triggers a library scan on the owned Plex server for the given
-// media type ("movie" or "episode"/"tv"). This notifies Plex to pick up newly
-// imported files. Uses a partial scan when possible.
-func (c *Client) ScanLibrary(category string) {
+// ScanLibrary tells the owned Plex server that path was imported. Only the
+// title's own folder is scanned, in the library that holds it. If no library
+// claims the path, every library of the right type is scanned: imports into a
+// shadow's upper layer reach Plex under the mount's path, not the one we wrote.
+func (c *Client) ScanLibrary(category, path string) error {
 	srv, err := c.DiscoverOwnedServer()
 	if err != nil {
-		return
+		return err
 	}
 	sections, err := c.LibrarySections(*srv)
 	if err != nil {
-		return
+		return err
 	}
+	for _, target := range scanTargets(sections, category, path) {
+		if err := c.refresh(*srv, target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
+// scanTarget is a library to scan, or just one folder of it.
+type scanTarget struct {
+	section string
+	folder  string // "" for the whole library
+}
+
+func scanTargets(sections []LibrarySection, category, path string) []scanTarget {
 	wantType := "movie"
 	if category == "episode" || category == "tv" {
 		wantType = "show"
 	}
-
+	var all []scanTarget
 	for _, sec := range sections {
-		if sec.Type == wantType {
-			scanURL := fmt.Sprintf("%s/library/sections/%s/refresh", srv.URI, sec.Key)
-			req, err := http.NewRequest("GET", scanURL, nil)
-			if err != nil {
-				return
-			}
-			c.setServerHeaders(req, srv.AccessToken)
-			resp, err := c.httpClient.Do(req)
-			if err != nil {
-				return
-			}
-			resp.Body.Close()
-			return
+		if sec.Type != wantType {
+			continue
 		}
+		for _, root := range sec.Locations {
+			rel, err := filepath.Rel(root, path)
+			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+				continue
+			}
+			title, _, _ := strings.Cut(rel, "/")
+			return []scanTarget{{section: sec.Key, folder: filepath.Join(root, title)}}
+		}
+		all = append(all, scanTarget{section: sec.Key})
 	}
+	return all
+}
+
+func (c *Client) refresh(srv Server, target scanTarget) error {
+	scanURL := fmt.Sprintf("%s/library/sections/%s/refresh", srv.URI, target.section)
+	if target.folder != "" {
+		scanURL += "?" + url.Values{"path": {target.folder}}.Encode()
+	}
+	req, err := http.NewRequest(http.MethodGet, scanURL, nil)
+	if err != nil {
+		return err
+	}
+	c.setServerHeaders(req, srv.AccessToken)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("plex: scan section %s: status %d", target.section, resp.StatusCode)
+	}
+	return nil
 }
 
 // ClearEpisodeCache clears the episode cache. Called between search sweeps.
@@ -635,13 +670,21 @@ func (c *Client) putPrefs(ctx context.Context, srv Server, path string, prefs ma
 // DiscoverOwnedServer fetches the user's own Plex server from plex.tv.
 // Results are cached for the lifetime of the Client. Safe for concurrent use.
 func (c *Client) DiscoverOwnedServer() (*Server, error) {
-	c.ownedOnce.Do(func() {
-		c.ownedServer, c.ownedErr = c.discoverOwnedInternal()
-	})
-	if c.ownedServer == nil && c.ownedErr == nil {
+	c.ownedMu.Lock()
+	defer c.ownedMu.Unlock()
+	if c.ownedServer != nil {
+		return c.ownedServer, nil
+	}
+	// Only success is remembered: Plex may simply not be up yet.
+	srv, err := c.discoverOwnedInternal()
+	if err != nil {
+		return nil, err
+	}
+	if srv == nil {
 		return nil, fmt.Errorf("plex: no owned server found")
 	}
-	return c.ownedServer, c.ownedErr
+	c.ownedServer = srv
+	return srv, nil
 }
 
 func (c *Client) discoverOwnedInternal() (*Server, error) {

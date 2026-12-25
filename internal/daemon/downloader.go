@@ -1310,7 +1310,11 @@ func (d *Downloader) completeDownload(item database.QueueItem, q quality.Quality
 	d.svc.log.Info("download completed", "category", item.Category, "media_id", item.MediaID, "title", item.Title, "path", dstPath)
 
 	if d.svc.plex != nil {
-		go d.svc.plex.ScanLibrary(item.Category)
+		go func() {
+			if err := d.svc.plex.ScanLibrary(item.Category, dstPath); err != nil {
+				d.svc.log.Warn("plex scan after import failed", "path", dstPath, "error", err)
+			}
+		}()
 	}
 
 	return nil
