@@ -241,11 +241,15 @@ own `sudo -n mount` is the reliable path.
   kari report 0 yet stream fine; Plex reports 1 yet refuses ranged GETs.
   `udl plex libraries --probe` does a real ranged GET on the first item of each
   section — trust FETCH, not DOWNLOAD.
-- **Preview thumbnails and marker analysis pull whole files.** Disable
-  `GenerateBIFBehavior=never` (the current key; the old `GenerateBIFrames` is
-  gone) and the per-section marker/BIF keys. Note `enableIntroMarkerGeneration`
-  is show-only — PUTting it on a movie section returns 400; the other four
-  keys are fine on both.
+- **Plex's background analysis pulls whole files.** Until 2026-12-25 one shadow
+  pulled about 400 GB a night from friends, 02:00-05:00, Plex's maintenance
+  window. Two causes. `ButlerTaskDeepMediaAnalysis` (`Plex Media Scanner
+  --analyze-deeply`) was never turned off. And the per-library settings were
+  sent as one request including `enableIntroMarkerGeneration`, which only show
+  libraries have, so Plex refused all of them for movies with a 400.
+  `cmd/udl/shadow_plex.go` now asks which settings exist, repeats every 6 h,
+  and `udl doctor` warns when it cannot. To check, add up the `serving:` lines
+  per hour in the agent's log.
 - **Scan symptoms**: a scan "stuck at 0%" with no reads flowing usually means
   the server is broken (see ESTALE and System Policy above), not that Plex is
   slow. Check the serving process's heartbeat, the cache block count, and the

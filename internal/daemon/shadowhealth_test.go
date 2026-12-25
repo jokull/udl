@@ -50,6 +50,11 @@ func TestShadowCheck(t *testing.T) {
 		t.Fatalf("dead mount: %+v", c)
 	}
 
+	writeTestReport(t, &shadowfs.Report{Name: "movies", UpdatedAt: now, Items: 10, TuningError: "status 400"})
+	if c := shadowCheck(def, now); c.Status != "warning" || !strings.Contains(c.Message, "status 400") {
+		t.Fatalf("untuned Plex: %+v", c)
+	}
+
 	writeTestReport(t, &shadowfs.Report{Name: "movies", UpdatedAt: now, Items: 10, Revalidations: 3, Recent: []shadowfs.ReadFailure{
 		{Time: now.Add(-time.Hour), Path: "Old.mkv", Class: "transport"},
 	}})

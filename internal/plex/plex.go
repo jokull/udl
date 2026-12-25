@@ -6,6 +6,7 @@ package plex
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -609,6 +610,43 @@ func (c *Client) ClearEpisodeCache() {
 // Servers returns the cached server list (empty if DiscoverServers hasn't been called).
 func (c *Client) Servers() []Server {
 	return c.servers
+}
+
+// Preferences returns a library section's settings, or the server's own when
+// sectionKey is empty.
+func (c *Client) Preferences(ctx context.Context, srv Server, sectionKey string) (map[string]string, error) {
+	path := "/:/prefs"
+	if sectionKey != "" {
+		path = "/library/sections/" + sectionKey + "/prefs"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URI+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.setServerHeaders(req, srv.AccessToken)
+	req.Header.Set("Accept", "application/xml")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("plex: read preferences: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("plex: read preferences: status %d", resp.StatusCode)
+	}
+	var doc struct {
+		Settings []struct {
+			ID    string `xml:"id,attr"`
+			Value string `xml:"value,attr"`
+		} `xml:"Setting"`
+	}
+	if err := xml.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		return nil, fmt.Errorf("plex: read preferences: %w", err)
+	}
+	prefs := make(map[string]string, len(doc.Settings))
+	for _, s := range doc.Settings {
+		prefs[s.ID] = s.Value
+	}
+	return prefs, nil
 }
 
 // SetPreferences updates server preferences via PUT /:/prefs, e.g.

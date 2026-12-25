@@ -2701,19 +2701,6 @@ func runShadowMount(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  mounted: %d entries visible at %s\n", len(des), real)
 	}
 
-	// Mounting is the critical boot path. Plex commonly starts before the
-	// per-user shadow agents after a reboot, and its API may not answer yet.
-	// Never let optional Plex tuning delay the filesystem it is meant to
-	// protect; reconcile in the background after the mount is available and
-	// retry while Plex finishes starting.
-	if noTuning, _ := cmd.Flags().GetBool("no-tuning"); !noTuning {
-		if plexToken() == "" {
-			fmt.Println("plex tuning skipped: no token configured")
-		} else {
-			go reconcileShadowPlex(cmd.Context(), def)
-		}
-	}
-
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -2728,6 +2715,9 @@ func runShadowMount(cmd *cobra.Command, args []string) error {
 	// Heartbeat, health report, and manifest hot-reload.
 	agent := newShadowAgent(def, fs, cache, m)
 	go agent.run(cmd.Context())
+	if noTuning, _ := cmd.Flags().GetBool("no-tuning"); !noTuning && plexToken() != "" {
+		go keepShadowPlexTuned(cmd.Context(), def, agent)
+	}
 
 	fmt.Println("serving — Ctrl-C to unmount")
 	return <-serveErr
@@ -3098,89 +3088,6 @@ func portFree(p int) bool {
 	}
 	ln.Close()
 	return true
-}
-
-// tuneShadowPlex disables the Plex features that read whole media files on
-// the owned server, scoped to the library sections this shadow is mounted at:
-// preview thumbnails, intro/credit/ad markers, and voice-activity analysis.
-// Those would otherwise stream entire shadow files from friends' servers.
-func reconcileShadowPlex(ctx context.Context, def *shadow.Def) {
-	const attempts = 6
-	for attempt := 1; attempt <= attempts; attempt++ {
-		if err := tuneShadowPlex(ctx, def); err == nil {
-			return
-		} else if attempt == attempts {
-			fmt.Printf("plex tuning gave up after %d attempts: %v\n", attempts, err)
-			return
-		} else {
-			delay := time.Duration(attempt*5) * time.Second
-			fmt.Printf("plex tuning not ready (attempt %d/%d): %v — retrying in %s\n", attempt, attempts, err, delay)
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-		}
-	}
-}
-
-func tuneShadowPlex(ctx context.Context, def *shadow.Def) error {
-	token := plexToken()
-	if token == "" {
-		return fmt.Errorf("no token configured")
-	}
-	client := plex.New(token)
-	// Keep each background attempt short. At boot a slow Plex API must never
-	// hold up this NFS server or defer later retries for half a minute.
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	srv, err := client.DiscoverOwnedServer()
-	if err != nil {
-		return err
-	}
-	if err := client.SetPreferences(cctx, *srv, map[string]string{"GenerateBIFBehavior": "never"}); err != nil {
-		return err
-	}
-	fmt.Println("plex: preview thumbnails disabled (GenerateBIFBehavior=never)")
-
-	real, _, err := resolveMount(def.Mount)
-	if err != nil {
-		return err
-	}
-	sections, err := client.LibrarySections(*srv)
-	if err != nil {
-		return err
-	}
-	markerPrefs := map[string]string{
-		"enableIntroMarkerGeneration":   "0",
-		"enableCreditsMarkerGeneration": "0",
-		"enableAdMarkerGeneration":      "0",
-		"enableBIFGeneration":           "0",
-		"enableVoiceActivityGeneration": "0",
-	}
-	matched := 0
-	for _, s := range sections {
-		if s.Type != def.Type {
-			continue
-		}
-		for _, loc := range s.Locations {
-			locReal, _, lerr := resolveMount(loc)
-			if lerr != nil || locReal != real {
-				continue
-			}
-			if err := client.SetSectionPreferences(cctx, *srv, s.Key, markerPrefs); err != nil {
-				return fmt.Errorf("section %s: %w", s.Title, err)
-			}
-			fmt.Printf("plex: intro/credit/ad/BIF/voice-activity analysis disabled on %q\n", s.Title)
-			matched++
-		}
-	}
-	if matched == 0 {
-		return fmt.Errorf("no owned library section matched shadow mount %s", real)
-	}
-	return nil
 }
 
 // plexToken returns the configured Plex token, from config or PLEX_TOKEN.

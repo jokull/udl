@@ -51,6 +51,7 @@ type shadowAgent struct {
 	port       int
 	mountOK    atomic.Bool
 	mountErr   atomic.Value // string
+	tuningErr  atomic.Value // string; why Plex may still read whole files
 	mountFails int
 	remounts   int
 }
@@ -64,6 +65,9 @@ const mountFailsBeforeRemount = 2
 
 func newShadowAgent(def *shadow.Def, fs *shadowfs.UnionFS, cache *shadowfs.BlockCache, m *shadow.Manifest) *shadowAgent {
 	a := &shadowAgent{def: def, fs: fs, cache: cache, started: time.Now(), manifestBuiltAt: m.BuiltAt}
+	a.mountOK.Store(true)
+	a.mountErr.Store("")
+	a.tuningErr.Store("")
 	if path, err := shadow.ManifestPath(def.Name); err == nil {
 		if st, err := os.Stat(path); err == nil {
 			a.manifestMod = st.ModTime()
@@ -152,7 +156,7 @@ func runShadowAgent(cmd *cobra.Command, name string) (err error) {
 	a.mountPath, a.port = real, ln.Addr().(*net.TCPAddr).Port
 	a.takeMount(ctx, mounted)
 	if noTuning, _ := cmd.Flags().GetBool("no-tuning"); !noTuning && plexToken() != "" {
-		go reconcileShadowPlex(ctx, def)
+		go keepShadowPlexTuned(ctx, def, a)
 	}
 	go a.run(ctx)
 
@@ -201,8 +205,6 @@ func (a *shadowAgent) run(ctx context.Context) {
 	defer poll.Stop()
 	defer beat.Stop()
 
-	a.mountOK.Store(true)
-	a.mountErr.Store("")
 	a.writeReport()
 	var lastLine string
 	var lastBeat time.Time
@@ -339,6 +341,7 @@ func (a *shadowAgent) writeReport() {
 		MountChecked:    a.mountPath != "",
 		MountOK:         a.mountOK.Load(),
 		MountError:      a.mountErr.Load().(string),
+		TuningError:     a.tuningErr.Load().(string),
 		Remounts:        a.remounts,
 	}
 	if a.lastReload.IsZero() {

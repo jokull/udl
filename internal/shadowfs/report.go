@@ -37,6 +37,10 @@ type Report struct {
 	MountOK      bool   `json:"mount_ok"`
 	MountError   string `json:"mount_error,omitempty"`
 	Remounts     int    `json:"remounts"`
+
+	// TuningError says why Plex may still be reading whole files in the
+	// background; empty when it was told not to.
+	TuningError string `json:"tuning_error,omitempty"`
 }
 
 // ReportEvery is how often a serving agent rewrites its report.

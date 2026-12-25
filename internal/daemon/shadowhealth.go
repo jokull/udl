@@ -195,6 +195,10 @@ func shadowCheck(def *shadow.Def, now time.Time) HealthCheck {
 			Message: fmt.Sprintf("%d failed reads across %d files in %s (%s); latest: %s from %s: %s",
 				len(recent), len(paths), shadowErrorWindow, strings.Join(parts, ", "), last.Path, last.Source, last.Error)}
 	}
+	if r.TuningError != "" {
+		return HealthCheck{Name: name, Status: "warning",
+			Message: fmt.Sprintf("Plex may be reading whole files from friends to analyse them: %s", r.TuningError)}
+	}
 	if r.LastReloadError != "" {
 		return HealthCheck{Name: name, Status: "warning",
 			Message: fmt.Sprintf("manifest reload failed (still serving %d items): %s", r.Items, r.LastReloadError)}
