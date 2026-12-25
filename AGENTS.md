@@ -49,8 +49,19 @@ go test -race ./... -count=1   # race detector
 ## Architecture
 
 - **Single binary**, single config (`~/.config/udl/config.toml`), single db (`~/.config/udl/udl.db`)
-- **CLI ↔ Daemon** via `net/rpc` over Unix socket (`~/.config/udl/udl.sock`)
-- **Web UI** at `udl.plex.uno` (Caddy reverse proxy → localhost:9876), htmx + SSE
+- **Commands are defined once, in `internal/ops`**, and `internal/op` makes both the CLI command
+  and the MCP tool from the definition. To add one: a `Service` method with `...Args`/`...Reply`
+  in `daemon`, tags on the Args fields (listed at the top of `internal/op/fields.go`), and an
+  `op.New` in `ops` with `Run` and `Render`. `Remote` offers it over MCP, which is reachable from
+  the internet: leave it out unless an agent should have it. Only commands that start a process,
+  need a terminal or prepare an install are written by hand in `cmd/udl`.
+- **CLI/MCP ↔ Daemon** via `net/rpc` over Unix socket (`~/.config/udl/udl.sock`), encoded with
+  gob: a pointer to zero arrives as nil, so where 0 is a real value (season 0) use a plain int
+  with `default:"-1"`. The service name holds a fingerprint of all messages, so a client only
+  gets an answer from a daemon of the same shape.
+- **What users see is pinned** in `cmd/udl/testdata/cli.golden`. After an intended change:
+  `go test ./cmd/udl -run TestGolden -update -count=1`, then read the diff.
+- **Web UI** on localhost:9876 behind a reverse proxy that handles access, htmx + SSE
 - **Daemon** runs: episode search (air-date-driven, 2m tick), movie search sweep (6h), downloader (polls queue every 5s)
 - **Download pipeline:** fetch NZB → parse → NNTP segment download → yEnc decode → PAR2 verify/repair → RAR/7z extract → cleanup → import to library
 - **Plex download pipeline:** probe → verified 2 MiB range blocks into a persistent `.part` (+ `.meta.json` resume sidecar) → exact-size check → rename → import. Interruptions resume from the last verified block; the partial is only discarded on terminal failures or after the retry budget is spent.
@@ -81,8 +92,11 @@ go test -race ./... -count=1   # race detector
 ## Package Map
 
 ```
-cmd/udl/main.go          CLI entry (cobra commands, thin RPC wrappers)
+cmd/udl/                 main, daemon and mcp processes, shadow mounts, init and migrate
 internal/
+  op/                     Turns one definition into a CLI command and an MCP tool
+  ops/                    The definitions: arguments, behaviour, printed output
+  mcpserver/              The HTTP side of `udl mcp`: token, limits, audit log
   config/                 TOML config loading + validation
   database/               SQLite schema, models, CRUD (WAL mode, foreign keys)
   daemon/
@@ -121,13 +135,16 @@ internal/
 
 ## Key Dependencies
 
-- Go 1.24, `modernc.org/sqlite` (pure Go, no CGo), `spf13/cobra`, `cyruzin/golang-tmdb`
+- Go 1.25, `modernc.org/sqlite` (pure Go, no CGo), `spf13/cobra`, `cyruzin/golang-tmdb`,
+  `modelcontextprotocol/go-sdk`
 - `nwaples/rardecode` v2 for RAR, `bodgit/sevenzip` for 7z, `golang.org/x/text` for unicode normalization
 - External: `par2` (brew install) for PAR2 verify/repair
 
 ## Production Environment
 
 - **Binary:** `~/bin/udl`, LaunchAgent `com.udl.daemon.plist`
+- **MCP:** the same binary, LaunchAgent `com.jokull.udl-mcp.plist` (settings are its environment
+  variables, the token is in the login keychain); log `~/Library/Logs/udl-mcp.error.log`
 - **Library:** `/Users/jokull/Plex/media/{tv,movies}`
 - **Downloads:** `/Volumes/Plex/downloads/` (external exFAT volume)
 - **Logs:** `~/Library/Logs/udl.log` (bounded: the daemon truncates it past 64 MiB every

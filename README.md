@@ -349,25 +349,18 @@ delete  episode Bluey S03E12         1080p          140d  900 MB  0             
 12 delete candidates (169 GB reclaimable), 340 kept — read-only report for AI handoff
 ```
 
-Reclaim disk space by deleting media that was never watched on your Plex server. Queries your owned Plex server's watch history and identifies items added more than N days ago with zero plays.
+## Agents (MCP)
+
+`udl mcp` offers the commands as MCP tools over HTTP. A command and its tool are one definition, so they take the same arguments: `udl tv delete Industry -s 4` is `tv_delete` with `{"series": "Industry", "season": 4}`. Tools that delete files show what they would do until `execute` is true, except `movie_remove`, whose description says that it acts at once. An argument the tool does not know is an error, never ignored. Every command also takes `--json`.
 
 ```bash
-udl plex cleanup                 # dry-run — shows what would be deleted
-udl plex cleanup --days 30       # items older than 30 days (default: 90)
-udl plex cleanup --execute       # actually delete files and reset to "wanted"
-udl plex cleanup --verbose       # also show kept items with reasons
+export UDL_MCP_TOKEN=$(openssl rand -hex 32)   # or keep it in the login keychain, see udl mcp --help
+export UDL_MCP_PUBLIC_URL=https://media.example.com/mcp
+export UDL_MCP_DOWNLOADS=/path/to/downloads    # the only folder agents may import from or download to
+udl mcp                                        # listens on 127.0.0.1:9877
 ```
 
-Output:
-```
-ACTION  TYPE    TITLE                QUALITY       AGE   SIZE
-delete  movie   Late Night (2024)    WEBDL-1080p   120d  4.2 GB
-delete  series  The Bear (2022)      WEBDL-1080p   95d   18.7 GB
-keep    movie   Dune Part Two (2024) WEBDL-1080p   45d   — (too recent)
-keep    series  Severance (2022)     WEBDL-1080p   60d   — (watched)
-
-would delete 2 items (22.9 GB), keep 2 — use --execute to apply
-```
+Put a TLS reverse proxy in front and give the agent the address and the token (`Authorization: Bearer ...`). `/healthz` needs no token. Calls are logged to `~/.local/state/udl-mcp/audit.jsonl`. Commands that set up shadows, show the configuration or need `sudo` are not offered.
 
 ## Plex Libraries
 
@@ -607,7 +600,7 @@ Search indexers → Score & filter releases (or LLM pick) → Fetch NZB
 ```
 
 Failed downloads are automatically blocklisted so re-search picks a different release.
-Stuck downloads (>2h) are auto-reset. Disk space is checked before starting (2x + 1GB).
+A download that a restart interrupted continues where it stopped. Disk space is checked before starting (2x + 1GB).
 
 ## Testing
 
@@ -638,5 +631,5 @@ go test ./internal/daemon/ -run TestLibrary -v    # library management tests
 - Optional web dashboard — CLI is the primary interface
 - No custom naming templates
 - Minimal config surface — provider credentials, indexer keys, library paths
-- Failed releases are blocklisted, not retried
+- A release with broken content is blocklisted for good; a failure that may pass, such as a lost connection, only blocks it for a while
 - Atomic file imports (write to tmp, fsync, rename)

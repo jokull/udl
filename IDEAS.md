@@ -134,3 +134,8 @@ it as a base layer with the user's own files on top.
 
 ### Indexer Priority / Weighting
 Prefer certain indexers over others. UDL treats all equally.
+
+## Decided against
+
+- **Streaming straight from Usenet** (playing before the download is done, or without one):
+  the owner does not want it (2026-12-25). Shadows already cover watching without a download.
