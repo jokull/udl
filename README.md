@@ -128,7 +128,7 @@ UDL runs as a LaunchAgent for always-on background operation. The binary needs c
 
 ```bash
 ./scripts/deploy.sh build      # builds ~/bin/udl.new
-codesign --force --sign "UDL" ~/bin/udl.new   # prompts for Keychain access
+./scripts/deploy.sh sign       # signs it; choose Always Allow the first time
 ./scripts/deploy.sh activate   # swaps it in, restarts the daemon and shadows, checks health
 ```
 
@@ -202,11 +202,10 @@ a removable volume" — click Allow) or a System Settings → Privacy & Security
 Removable Volumes → udl → off/on toggle. Do it once; with the cert it never
 happens again.
 
-**Run `codesign` from a GUI terminal, not SSH.** The login keychain (where the
-private key lives) is locked outside the Aqua session — from SSH you'll get
-`errSecInternalComponent` and `security unlock-keychain` will fail with
-"User interaction is not allowed". The binary is signed in-place, so after the
-sign step you can return to SSH and `launchctl kickstart`.
+**From SSH, sign with `./scripts/deploy.sh sign`.** The login keychain is locked
+outside the desktop session, so a plain `codesign` over SSH fails with
+`errSecInternalComponent`. The script runs it as a one-off job in the desktop
+session instead, which works while you are logged in there.
 
 ## Agent-Optimized CLI
 

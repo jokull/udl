@@ -14,7 +14,7 @@ releases. Act on your own judgment and report what you did afterwards.
 - Fix problems you come across, in their own commits, with a test that fails without the fix.
 - Commit and push to `main` once `go vet`, `go test ./...` and `go test -race ./...` pass,
   then see CI go green. The repo is public: read the diff for tokens and private details.
-- Build, activate and verify on the live box (see Code Signing & Deploy).
+- Build, sign, activate and verify on the live box (see Code Signing & Deploy).
 - Triage, answer and close issues, each closure backed by evidence.
 - Release when `main` holds something users should have. Run that exact commit live first,
   then tag it `vX.Y.Z` and run `goreleaser release --clean --release-notes <file>` on the
@@ -24,7 +24,6 @@ releases. Act on your own judgment and report what you did afterwards.
 
 **The owner's, so ask first:**
 
-- Signing the binary: the Keychain prompt is theirs.
 - Deleting, replacing or renaming media in the library, and adding or removing titles.
   Look at the files on disk before proposing it; the database alone can be wrong.
 - Anything that interrupts playback, such as unmounting a shadow with open files.
@@ -143,10 +142,12 @@ The binary accesses `/Volumes/Plex` (removable volume) which requires macOS TCC 
 A self-signed "UDL" certificate in the login keychain provides a stable signing identity so
 TCC grants persist across rebuilds (ad-hoc `--sign -` pins to CDHash which changes every build).
 
-**Deploy flow — Claude stages, human signs, Claude activates:**
-1. Agent: `./scripts/deploy.sh build` (builds `~/bin/udl.new`, never the live path)
-2. **Human runs in terminal:** `codesign --force --sign "UDL" ~/bin/udl.new`
-3. Agent: `./scripts/deploy.sh activate` (atomic swap + restart + health check)
+**Deploy flow, all of it the agent's, from SSH too:**
+1. `./scripts/deploy.sh build` (builds `~/bin/udl.new`, never the live path)
+2. `./scripts/deploy.sh sign` (runs `codesign` in the owner's desktop session, where the
+   keychain is unlocked). If it reports a Keychain dialog, the owner has to answer it: ask
+   them to choose Always Allow. Never ask for or store the login password.
+3. `./scripts/deploy.sh activate` (atomic swap + restart + health check)
 
 **Never build directly onto `~/bin/udl`.** That path is shared by the daemon and
 every shadow agent serving an NFS mount to Plex. A build there leaves an
@@ -160,10 +161,6 @@ timeouts so a hung mount cannot stall you):
 - Note that `timeout` is a shell function in an interactive session, **not** a
   program: a script that execs it fails with 127 and misreports. Use
   `/usr/bin/perl -e 'alarm N; exec @ARGV'` inside scripts.
-
-The codesign step requires Keychain access to the private key which triggers a macOS dialog —
-this cannot be automated from Claude Code's sandbox without storing the login password in
-plaintext (`security set-key-partition-list`), which we don't do.
 
 ## Diagnosing a live install
 

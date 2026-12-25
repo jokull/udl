@@ -15,9 +15,8 @@
 # stream reading from one stalls for a few seconds and carries on.
 #
 #   scripts/deploy.sh build      # build ~/bin/udl.new, print the sign command
+#   scripts/deploy.sh sign       # sign it, from SSH too
 #   scripts/deploy.sh activate   # swap it in and restart the daemon
-#
-# The signing step is deliberately manual: it needs the Keychain, which prompts.
 set -euo pipefail
 
 BIN="${UDL_BIN:-$HOME/bin/udl}"
@@ -27,7 +26,7 @@ SHADOW_DIR="${UDL_SHADOW_DIR:-$HOME/.config/udl/shadow}"
 SIGN_ID="${UDL_SIGN_ID:-UDL}"
 
 usage() {
-    echo "usage: $0 {build|activate|status}" >&2
+    echo "usage: $0 {build|sign|activate|status}" >&2
     exit 2
 }
 
@@ -40,12 +39,48 @@ cmd_build() {
     echo "building $STAGE"
     go build -o "$STAGE" ./cmd/udl
     echo
-    echo "Built and unsigned. Sign it in a GUI terminal (the Keychain prompts):"
-    echo
-    echo "    codesign --force --sign \"$SIGN_ID\" \"$STAGE\""
-    echo
-    echo "then run: $0 activate"
+    echo "Built and unsigned. Next: $0 sign, then $0 activate"
 }
+
+# cmd_sign signs the staged binary. The login keychain is unlocked only in the
+# desktop session, so codesign runs there as a one-off launchd job; that works
+# from SSH while the user is logged in. codesign must be on the key's "Always
+# Allow" list, or a dialog waits on the screen and this gives up.
+cmd_sign() {
+    [[ -f "$STAGE" ]] || { echo "no staged binary at $STAGE — run '$0 build' first" >&2; exit 1; }
+    local label="com.jokull.udl-sign" domain dir code=""
+    domain="gui/$(id -u)"
+    dir=$(mktemp -d)
+    plutil -create xml1 "$dir/job.plist"
+    plutil -insert Label -string "$label" "$dir/job.plist"
+    plutil -insert RunAtLoad -bool true "$dir/job.plist"
+    plutil -insert StandardOutPath -string "$dir/out" "$dir/job.plist"
+    plutil -insert StandardErrorPath -string "$dir/out" "$dir/job.plist"
+    plutil -insert ProgramArguments -json "[\"/usr/bin/codesign\",\"--force\",\"--identifier\",\"udl\",\"--sign\",\"$SIGN_ID\",\"$STAGE\"]" "$dir/job.plist"
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    launchctl bootstrap "$domain" "$dir/job.plist"
+    for _ in $(seq 60); do
+        sleep 1
+        code=$(launchctl print "$domain/$label" 2>/dev/null | awk '/last exit code = [0-9]/ { print $5 }')
+        [[ -n "$code" ]] && break
+    done
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    if [[ "$code" != 0 ]] || is_adhoc "$STAGE" || ! codesign --verify "$STAGE"; then
+        echo "not signed (exit ${code:-none}): $(cat "$dir/out" 2>/dev/null)" >&2
+        echo "If a Keychain dialog is on the screen, choose Always Allow and run this again." >&2
+        rm -rf "$dir"
+        exit 1
+    fi
+    rm -rf "$dir"
+    # A different certificate would lose the volume access macOS granted.
+    if [[ -f "$BIN" && "$(requirement "$BIN")" != "$(requirement "$STAGE")" ]]; then
+        echo "signed, but not with the installed binary's identity; do not activate" >&2
+        exit 1
+    fi
+    echo "signed $STAGE"
+}
+
+requirement() { codesign -d -r- "$1" 2>&1 | grep '^designated'; }
 
 cmd_activate() {
     [[ -f "$STAGE" ]] || { echo "no staged binary at $STAGE — run '$0 build' first" >&2; exit 1; }
@@ -225,6 +260,7 @@ probe_path() {
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     case "${1:-}" in
         build) cmd_build ;;
+        sign) cmd_sign ;;
         activate) cmd_activate ;;
         status) cmd_status ;;
         *) usage ;;
