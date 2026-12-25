@@ -46,6 +46,20 @@ type ScoredRelease struct {
 	Indexer         string // name of the indexer that returned this release
 }
 
+// logSearchFailure reports a failed indexer search, and quietly one that was
+// never sent because the indexer is backing off.
+func (s *Service) logSearchFailure(msg string, client *newznab.Client, err error, attrs ...any) {
+	attrs = append(attrs, "indexer", client.Name, "error", err)
+	if errors.Is(err, newznab.ErrPaused) {
+		s.log.Debug(msg, attrs...)
+		return
+	}
+	if until, _ := client.SearchPause(); !until.IsZero() {
+		attrs = append(attrs, "paused_until", until.Format("15:04"))
+	}
+	s.log.Warn(msg, attrs...)
+}
+
 // SearchMovieReleases queries all indexers for a movie by IMDB ID, falling back
 // to text search if IMDB search returns no results.
 // expectedTitle is used to filter out mismatched results from indexers.
@@ -61,7 +75,7 @@ func (s *Service) SearchMovieReleases(imdbID, expectedTitle string, expectedYear
 			releases, err := client.SearchMovieContext(ctx, imdbID)
 			cancel()
 			if err != nil {
-				s.log.Warn("search movie failed", "indexer", client.Name, "imdb", imdbID, "error", err)
+				s.logSearchFailure("search movie failed", client, err, "imdb", imdbID)
 				lastErr = err
 				continue
 			}
@@ -87,7 +101,7 @@ func (s *Service) SearchMovieReleases(imdbID, expectedTitle string, expectedYear
 				releases, err = client.SearchMovieTextContext(ctx, query)
 				cancel()
 				if err != nil {
-					s.log.Warn("text search fallback failed", "indexer", client.Name, "query", query, "error", err)
+					s.logSearchFailure("text search fallback failed", client, err, "query", query)
 					lastErr = err
 					continue
 				}
@@ -140,8 +154,8 @@ func (s *Service) SearchEpisodeReleases(cfg *config.Config, tvdbID, season, epis
 			releases, err := client.SearchTVContext(ctx, tvdbID, season, episode)
 			cancel()
 			if err != nil {
-				s.log.Warn("search episode failed", "indexer", client.Name,
-					"tvdb", tvdbID, "season", season, "episode", episode, "error", err)
+				s.logSearchFailure("search episode failed", client, err,
+					"tvdb", tvdbID, "season", season, "episode", episode)
 				lastErr = err
 				continue
 			}

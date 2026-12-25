@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/jokull/udl/internal/backoff"
 )
 
 // Resource identifies a remote object together with the validators that pin
@@ -173,14 +175,6 @@ func (p RetryPolicy) normalized() RetryPolicy {
 	return p
 }
 
-func (p RetryPolicy) backoff(attempt int) time.Duration {
-	d := p.Base << (attempt - 1)
-	if d > p.Max || d <= 0 {
-		d = p.Max
-	}
-	return d
-}
-
 // Fetcher issues validated ranged GETs.
 type Fetcher struct {
 	Client *http.Client
@@ -225,7 +219,7 @@ func (f *Fetcher) Fill(ctx context.Context, res Resource, off int64, buf []byte)
 			if err := ctx.Err(); err != nil {
 				return total, next, last
 			}
-			p.Sleep(p.backoff(attempt))
+			p.Sleep(backoff.Policy{Base: p.Base, Max: p.Max}.Delay(attempt))
 		}
 		n, updated, err := f.attemptFill(ctx, next, off+int64(total), buf[total:])
 		if n > 0 {

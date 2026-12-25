@@ -3,6 +3,7 @@ package newznab
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // ErrorKind classifies whether an operation can be retried safely.
@@ -19,7 +20,15 @@ type Error struct {
 	Kind ErrorKind
 	Op   string
 	Err  error
+	// RetryAfter is how long the indexer asked to be left alone, if it said.
+	RetryAfter time.Duration
 }
+
+// ErrRateLimited marks a refusal because the account's quota is spent.
+var ErrRateLimited = errors.New("rate limited")
+
+// ErrPaused marks a search that was not sent because the indexer is backing off.
+var ErrPaused = errors.New("indexer paused")
 
 func (e *Error) Error() string {
 	if e == nil {

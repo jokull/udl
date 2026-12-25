@@ -1902,7 +1902,7 @@ func (s *Service) NZBSearch(args *NZBSearchArgs, reply *NZBSearchReply) error {
 	type indexerResult struct {
 		results []NZBSearchResult
 		err     error
-		name    string
+		client  *newznab.Client
 	}
 
 	ch := make(chan indexerResult, len(s.indexers))
@@ -1912,7 +1912,7 @@ func (s *Service) NZBSearch(args *NZBSearchArgs, reply *NZBSearchReply) error {
 			defer cancel()
 			releases, err := idx.SearchWithCatContext(ctx, args.Query, args.Category)
 			if err != nil {
-				ch <- indexerResult{name: idx.Name, err: err}
+				ch <- indexerResult{client: idx, err: err}
 				return
 			}
 			var results []NZBSearchResult
@@ -1926,14 +1926,14 @@ func (s *Service) NZBSearch(args *NZBSearchArgs, reply *NZBSearchReply) error {
 					Category: r.Category,
 				})
 			}
-			ch <- indexerResult{name: idx.Name, results: results}
+			ch <- indexerResult{client: idx, results: results}
 		}(idx)
 	}
 
 	for range s.indexers {
 		res := <-ch
 		if res.err != nil {
-			s.log.Warn("nzb search: indexer error", "indexer", res.name, "error", res.err)
+			s.logSearchFailure("nzb search failed", res.client, res.err)
 			continue
 		}
 		reply.Results = append(reply.Results, res.results...)

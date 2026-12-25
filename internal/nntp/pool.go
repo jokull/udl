@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/jokull/udl/internal/backoff"
 )
 
 // ProviderConfig holds connection details for a Usenet provider.
@@ -22,27 +24,16 @@ type ProviderConfig struct {
 
 // Pool manages a pool of NNTP connections to a single provider.
 type Pool struct {
-	config           ProviderConfig
-	conns            chan *Conn
-	mu               sync.Mutex
-	active           int
-	consecutiveFails int
-	backoffUntil     time.Time
-	log              *slog.Logger
+	config ProviderConfig
+	conns  chan *Conn
+	mu     sync.Mutex
+	active int
+	gate   backoff.Gate
+	log    *slog.Logger
 }
 
-// backoffDuration returns the backoff duration for the given number of consecutive failures.
-func backoffDuration(fails int) time.Duration {
-	durations := []time.Duration{5, 15, 30, 60, 120, 300}
-	idx := fails - 1
-	if idx < 0 {
-		return 0
-	}
-	if idx >= len(durations) {
-		idx = len(durations) - 1
-	}
-	return durations[idx] * time.Second
-}
+// dialBackoff paces reconnects to a provider that refuses connections.
+var dialBackoff = backoff.Policy{Base: 5 * time.Second, Max: 5 * time.Minute}
 
 // NewPool creates a connection pool for a provider.
 // Connections are created lazily up to config.Connections.
@@ -59,13 +50,9 @@ func NewPool(config ProviderConfig, log *slog.Logger) *Pool {
 // or the context is cancelled.
 func (p *Pool) Get(ctx context.Context) (*Conn, error) {
 	// Check backoff before attempting anything.
-	p.mu.Lock()
-	if time.Now().Before(p.backoffUntil) {
-		remaining := time.Until(p.backoffUntil)
-		p.mu.Unlock()
-		return nil, fmt.Errorf("pool %s: in backoff for %v", p.config.Name, remaining.Truncate(time.Second))
+	if until := p.gate.Until(); !until.IsZero() {
+		return nil, fmt.Errorf("pool %s: in backoff for %v", p.config.Name, time.Until(until).Truncate(time.Second))
 	}
-	p.mu.Unlock()
 
 	for {
 		// Check context before each attempt.
@@ -94,14 +81,13 @@ func (p *Pool) Get(ctx context.Context) (*Conn, error) {
 			if err != nil {
 				p.mu.Lock()
 				p.active--
-				p.consecutiveFails++
-				p.backoffUntil = time.Now().Add(backoffDuration(p.consecutiveFails))
+				p.mu.Unlock()
+				pause := p.gate.Fail(dialBackoff, 0)
 				p.log.Warn("provider connection failed, entering backoff",
 					"provider", p.config.Name,
-					"consecutive_fails", p.consecutiveFails,
-					"backoff", backoffDuration(p.consecutiveFails),
+					"consecutive_fails", p.gate.Fails(),
+					"backoff", pause.Round(time.Second),
 				)
-				p.mu.Unlock()
 				return nil, err
 			}
 			return c, nil
@@ -127,12 +113,7 @@ func (p *Pool) Put(conn *Conn) {
 	if conn == nil {
 		return
 	}
-	p.mu.Lock()
-	if p.consecutiveFails > 0 {
-		p.consecutiveFails = 0
-		p.backoffUntil = time.Time{}
-	}
-	p.mu.Unlock()
+	p.gate.Succeed()
 	select {
 	case p.conns <- conn:
 	default:
@@ -177,11 +158,11 @@ func (p *Pool) Status() PoolStatus {
 		Name:             p.config.Name,
 		Active:           p.active,
 		MaxConnections:   p.config.Connections,
-		ConsecutiveFails: p.consecutiveFails,
+		ConsecutiveFails: p.gate.Fails(),
 	}
-	if time.Now().Before(p.backoffUntil) {
+	if until := p.gate.Until(); !until.IsZero() {
 		ps.InBackoff = true
-		ps.BackoffRemaining = time.Until(p.backoffUntil)
+		ps.BackoffRemaining = time.Until(until)
 	}
 	return ps
 }

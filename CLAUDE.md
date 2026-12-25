@@ -57,6 +57,8 @@ internal/
     serverrank.go         Plex friend ranking (reliability band, speed, exploration, breaker)
     doctor.go             `udl doctor` — health checks plus parked/partial/log findings
     plexprobe.go          `udl plex probe` — measures each friend through the real transport
+  backoff/                Exponential backoff: Policy (delay per failure) and Gate (pause one
+                          service). Use it for any retry pacing; do not hand-roll another
   failure/                Failure classes and what each one justifies (blocking, cooldown,
                           whose fault) — shared by blocklist, retry budget and reputation
   logging/                Log rotation: truncate-in-place, because launchd holds the fd

@@ -6,15 +6,17 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"github.com/jokull/udl/internal/httpclient"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/jokull/udl/internal/backoff"
+	"github.com/jokull/udl/internal/httpclient"
 	"golang.org/x/text/encoding/charmap"
 )
 
@@ -35,6 +37,25 @@ type Client struct {
 	APIKey  string
 	Headers map[string]string // extra HTTP headers sent on every request
 	http    *http.Client
+
+	gate    backoff.Gate // pauses searches while the indexer refuses them
+	limited atomic.Bool  // whether the current pause is a rate limit
+}
+
+// A spent quota comes back in hours, anything else usually in minutes. The cap
+// on a quota pause is short because some indexers free up one request at a time.
+var (
+	limitBackoff   = backoff.Policy{Base: 15 * time.Minute, Max: 2 * time.Hour}
+	failureBackoff = backoff.Policy{Base: time.Minute, Max: time.Hour}
+)
+
+// maxRetryAfter bounds how long an indexer's own Retry-After is believed.
+const maxRetryAfter = 24 * time.Hour
+
+// SearchPause returns when searches resume (zero if they are not paused) and
+// whether a rate limit caused the pause.
+func (c *Client) SearchPause() (until time.Time, limited bool) {
+	return c.gate.Until(), c.limited.Load()
 }
 
 // SanitizeURL removes the apikey parameter from a URL for safe logging.
@@ -171,16 +192,17 @@ func (c *Client) CapsContext(ctx context.Context) error {
 	}
 	reqURL := c.URL + "/api?" + params.Encode()
 
-	client := c.http
-	client.Timeout = 5 * time.Second
-	resp, err := c.doGet(ctx, client, reqURL)
+	// Bounded by context: c.http is shared with searches and NZB downloads.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := c.doGet(ctx, c.http, reqURL)
 	if err != nil {
 		return classifyTransportError("caps", reqURL, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return classifyStatusError("caps", reqURL, resp.StatusCode)
+		return classifyStatusError("caps", reqURL, resp)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
@@ -188,13 +210,7 @@ func (c *Client) CapsContext(ctx context.Context) error {
 		return fmt.Errorf("read response: %w", err)
 	}
 
-	// Check for Newznab API error response.
-	var apiErr nzbError
-	if decodeXML(body, &apiErr) == nil && apiErr.Code != 0 {
-		return WrapInvalid("caps", fmt.Errorf("%s: api error %d: %s", SanitizeURL(reqURL), apiErr.Code, apiErr.Description))
-	}
-
-	return nil
+	return apiError("caps", body)
 }
 
 // DownloadNZB downloads the NZB file for a release.
@@ -245,18 +261,52 @@ func (c *Client) FetchNZB(ctx context.Context, rawURL string, maxBytes int64) ([
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, classifyStatusError("download_nzb", rawURL, resp.StatusCode)
+		return nil, classifyStatusError("download_nzb", rawURL, resp)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
 		return nil, WrapRetryable("download_nzb", fmt.Errorf("read body: %w", err))
 	}
+	// Refusals arrive as 200 with an error document. Passed on as an NZB, one
+	// would look like a corrupt release and get it blocklisted for good.
+	if err := apiError("download_nzb", data); err != nil {
+		return nil, err
+	}
 	return data, nil
 }
 
-// query builds the API URL, performs the request, and parses the response.
+// query runs a search unless the indexer is backing off, and paces the next
+// one by how this one went.
 func (c *Client) query(ctx context.Context, params url.Values) ([]Release, error) {
+	if until := c.gate.Until(); !until.IsZero() {
+		return nil, WrapRetryable("query", fmt.Errorf("%w until %s", ErrPaused, until.Format("15:04")))
+	}
+	releases, err := c.search(ctx, params)
+	switch {
+	case err == nil:
+		c.gate.Succeed()
+	case errors.Is(err, context.Canceled), errors.Is(err, errBadRequest):
+		// Our doing: says nothing about the indexer.
+	default:
+		limited := errors.Is(err, ErrRateLimited)
+		policy := failureBackoff
+		if limited {
+			policy = limitBackoff
+		}
+		var ne *Error
+		var asked time.Duration
+		if errors.As(err, &ne) {
+			asked = ne.RetryAfter
+		}
+		c.limited.Store(limited)
+		c.gate.Fail(policy, asked)
+	}
+	return releases, err
+}
+
+// search builds the API URL, performs the request, and parses the response.
+func (c *Client) search(ctx context.Context, params url.Values) ([]Release, error) {
 	params.Set("apikey", c.APIKey)
 
 	reqURL := c.URL + "/api?" + params.Encode()
@@ -268,7 +318,7 @@ func (c *Client) query(ctx context.Context, params url.Values) ([]Release, error
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, classifyStatusError("query", reqURL, resp.StatusCode)
+		return nil, classifyStatusError("query", reqURL, resp)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
@@ -309,19 +359,55 @@ func classifyTransportError(op, reqURL string, err error) error {
 	return WrapRetryable(op, fmt.Errorf("%s: %w", SanitizeURL(reqURL), err))
 }
 
-func classifyStatusError(op, reqURL string, status int) error {
+// errBadRequest marks a refusal of one particular request, not of us.
+var errBadRequest = errors.New("bad request")
+
+func classifyStatusError(op, reqURL string, resp *http.Response) error {
+	status := resp.StatusCode
 	err := fmt.Errorf("%s: status %d", SanitizeURL(reqURL), status)
 	switch {
 	case status == http.StatusTooManyRequests:
-		return WrapRetryable(op, err)
-	case status == http.StatusRequestTimeout:
-		return WrapRetryable(op, err)
-	case status >= 500:
-		return WrapRetryable(op, err)
+		return &Error{Kind: Retryable, Op: op, Err: fmt.Errorf("%w: %w", ErrRateLimited, err), RetryAfter: retryAfter(resp)}
+	case status == http.StatusRequestTimeout, status >= 500:
+		return &Error{Kind: Retryable, Op: op, Err: err, RetryAfter: retryAfter(resp)}
 	case status == http.StatusBadRequest:
-		return WrapInvalid(op, err)
+		return WrapInvalid(op, fmt.Errorf("%w: %w", errBadRequest, err))
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return WrapInvalid(op, err)
+	default:
+		return WrapPermanent(op, err)
+	}
+}
+
+// retryAfter reads the Retry-After header, given in seconds or as a date.
+func retryAfter(resp *http.Response) time.Duration {
+	v := resp.Header.Get("Retry-After")
+	var d time.Duration
+	if secs, err := strconv.Atoi(v); err == nil {
+		d = time.Duration(min(secs, int(maxRetryAfter/time.Second))) * time.Second
+	} else if t, err := http.ParseTime(v); err == nil {
+		d = time.Until(t)
+	}
+	return max(0, min(d, maxRetryAfter))
+}
+
+// apiError returns the error a Newznab error document describes, or nil if body
+// is something else.
+func apiError(op string, body []byte) error {
+	var doc nzbError
+	if decodeXML(body, &doc) != nil || doc.Code == 0 {
+		return nil
+	}
+	err := fmt.Errorf("newznab: api error %d: %s", doc.Code, doc.Description)
+	switch {
+	// 500 and 501 are the documented request and download limits, but omgwtf
+	// reports its daily limit as 102, so the wording counts too.
+	case doc.Code == 500, doc.Code == 501, strings.Contains(strings.ToLower(doc.Description), "limit reached"):
+		return WrapRetryable(op, fmt.Errorf("%w: %w", ErrRateLimited, err))
+	case doc.Code < 200:
+		return WrapInvalid(op, err) // credentials
+	case doc.Code < 400:
+		return WrapPermanent(op, fmt.Errorf("%w: %w", errBadRequest, err))
 	default:
 		return WrapPermanent(op, err)
 	}
@@ -368,9 +454,8 @@ type nzbError struct {
 // parseRSS parses a Newznab RSS XML response into a slice of Release.
 func parseRSS(data []byte) ([]Release, error) {
 	// Check for error response first.
-	var apiErr nzbError
-	if decodeXML(data, &apiErr) == nil && apiErr.Code != 0 {
-		return nil, fmt.Errorf("newznab: api error %d: %s", apiErr.Code, apiErr.Description)
+	if err := apiError("query", data); err != nil {
+		return nil, err
 	}
 
 	var rss rssResponse

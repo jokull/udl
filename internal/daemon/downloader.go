@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/jokull/udl/internal/backoff"
 	"github.com/jokull/udl/internal/database"
 	"github.com/jokull/udl/internal/failure"
 	"github.com/jokull/udl/internal/newznab"
@@ -106,19 +107,10 @@ func NewDownloader(svc *Service, log *slog.Logger) *Downloader {
 	}
 	engine := nntp.NewEngine(providers, log)
 
-	// Create indexer clients for NZB download.
-	indexers := make([]*newznab.Client, len(cfg.Indexers))
-	for i, idx := range cfg.Indexers {
-		indexers[i] = newznab.New(idx.Name, idx.URL, idx.APIKey)
-		if len(idx.Headers) > 0 {
-			indexers[i].SetHeaders(idx.Headers)
-		}
-	}
-
 	return &Downloader{
 		svc:             svc,
 		engine:          engine,
-		indexers:        indexers,
+		indexers:        svc.indexers,
 		downloadCh:      make(chan database.QueueItem, 32),
 		postProcessCh:   make(chan database.QueueItem, 8),
 		stop:            make(chan struct{}),
@@ -685,10 +677,11 @@ const (
 	// source that keeps closing the connection early is retried, but not
 	// forever: after maxPlexRetries without any new bytes the partial is
 	// discarded and the item fails so the scheduler can try another source.
-	plexRetryBase  = 30 * time.Second
-	plexRetryMax   = 30 * time.Minute
 	maxPlexRetries = 8
 )
+
+// plexBackoff paces resumes of an interrupted Plex download.
+var plexBackoff = backoff.Policy{Base: 30 * time.Second, Max: 30 * time.Minute}
 
 // plexRetryState tracks interruptions of one Plex download across attempts.
 type plexRetryState struct {
@@ -1017,11 +1010,8 @@ func (d *Downloader) deferPlexRetry(item database.QueueItem, msg string) error {
 	}
 	st.attempts++
 	attempts := st.attempts
-	backoff := plexRetryBase << (attempts - 1)
-	if backoff > plexRetryMax || backoff <= 0 {
-		backoff = plexRetryMax
-	}
-	st.next = time.Now().Add(backoff)
+	pause := plexBackoff.Delay(attempts)
+	st.next = time.Now().Add(pause)
 	d.plexMu.Unlock()
 
 	if attempts > maxPlexRetries {
@@ -1044,10 +1034,10 @@ func (d *Downloader) deferPlexRetry(item database.QueueItem, msg string) error {
 		}
 	}
 	_ = d.svc.db.UpdateMediaPhaseLabel(item.Category, item.MediaID,
-		fmt.Sprintf("interrupted: %s (resuming in %s)", msg, backoff))
+		fmt.Sprintf("interrupted: %s (resuming in %s)", msg, pause))
 
 	d.svc.log.Warn("plex download interrupted, partial kept for resume",
-		"title", item.Title, "attempt", attempts, "backoff", backoff.String(), "error", msg)
+		"title", item.Title, "attempt", attempts, "backoff", pause.String(), "error", msg)
 	return nil
 }
 
@@ -1599,6 +1589,17 @@ func (d *Downloader) HealthChecks() []HealthCheck {
 				Name:    name,
 				Status:  "error",
 				Message: err.Error(),
+			})
+		} else if until, limited := idx.SearchPause(); !until.IsZero() {
+			// Caps answers even when searches are refused.
+			why := "searches failing"
+			if limited {
+				why = "search limit reached"
+			}
+			checks = append(checks, HealthCheck{
+				Name:    name,
+				Status:  "warning",
+				Message: fmt.Sprintf("%s, trying again at %s", why, until.Format("15:04")),
 			})
 		} else {
 			checks = append(checks, HealthCheck{
