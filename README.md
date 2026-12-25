@@ -69,6 +69,7 @@ In another terminal:
 udl movie search "Alien"    # search TMDB
 udl movie add 945961        # add by TMDB ID — searches indexers immediately
 udl queue                   # watch download progress
+udl queue log "title"       # what happened to it, and why
 ```
 
 ## Running on macOS
@@ -293,7 +294,9 @@ udl blocklist clear                          # clear all blocklist entries
 udl library import <dir>              # identify and import media (dry-run)
 udl library import <dir> --execute    # actually perform the import
 udl library cleanup                   # find orphan/misnamed files (dry-run)
-udl library cleanup --execute         # rename misnamed, delete orphans
+udl library cleanup --execute         # relink found files, put missing ones back on the wanted list
+udl library cleanup --rename --execute  # also rename misnamed files
+udl library cleanup --delete --execute  # also delete files udl does not track (asks for --confirm above 10)
 udl library verify                    # read-only DB/disk consistency check
 udl library prune                     # delete files for unmonitored episodes
 udl library prune-incomplete          # find stale download dirs (dry-run)
