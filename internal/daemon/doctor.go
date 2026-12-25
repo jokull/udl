@@ -52,7 +52,7 @@ func (s *Service) Doctor(args *Empty, reply *DoctorReply) error {
 		}
 	}
 
-	for _, c := range s.shadowChecks() {
+	for _, c := range append(s.shadowChecks(), s.libraryFilesCheck()...) {
 		reply.Findings = append(reply.Findings, DoctorFinding{
 			Name:    c.Name,
 			Status:  c.Status,
@@ -110,6 +110,8 @@ func hintForCheck(name, status string) string {
 		return "the friend's server may be down; ranking already deprioritises it"
 	case strings.HasPrefix(name, "disk:"):
 		return "free space, or prune stale downloads with 'udl library prune-incomplete --execute'"
+	case name == "library:files":
+		return "'udl library cleanup' lists the missing ones, and with --execute puts them back on the wanted list"
 	case strings.HasPrefix(name, "shadow-manifest:"):
 		return "'udl shadow manifest " + strings.TrimPrefix(name, "shadow-manifest:") + "' rebuilds it; the running agent reloads it in place"
 	case strings.HasPrefix(name, "shadow:"):

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jokull/udl/internal/config"
 	"github.com/jokull/udl/internal/database"
+	"github.com/jokull/udl/internal/failure"
 	"github.com/jokull/udl/internal/newznab"
 )
 
@@ -132,8 +133,11 @@ func TestFailedPlexDownloadDoesNotPolluteBlocklist(t *testing.T) {
 	item := enqueueItem(t, db, "movie", movieID, "", "plex:Stradivarius", 2048, "plex")
 	d := NewDownloaderWithEngine(testSvc(cfg, db), &FakeEngine{})
 
-	if err := d.fail(item, "read: unexpected EOF"); err == nil {
-		t.Fatal("fail() should return the error it recorded")
+	if err := db.UpdateMediaDownloadStatus("movie", movieID, "downloading"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.failAs(item, failure.Unknown, "read: unexpected EOF"); err == nil {
+		t.Fatal("failAs() should return the error it recorded")
 	}
 
 	entries, err := db.ListBlocklist()

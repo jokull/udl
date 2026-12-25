@@ -33,6 +33,17 @@ codesign --force --sign "UDL" ~/bin/udl && launchctl load ~/Library/LaunchAgents
 - **Daemon** runs: episode search (air-date-driven, 2m tick), movie search sweep (6h), downloader (polls queue every 5s)
 - **Download pipeline:** fetch NZB → parse → NNTP segment download → yEnc decode → PAR2 verify/repair → RAR/7z extract → cleanup → import to library
 - **Plex download pipeline:** probe → verified 2 MiB range blocks into a persistent `.part` (+ `.meta.json` resume sidecar) → exact-size check → rename → import. Interruptions resume from the last verified block; the partial is only discarded on terminal failures or after the retry budget is spent.
+- **Status changes (`internal/database/lifecycle.go`):** the only file that may write a
+  movie's or episode's `status` (a test enforces it). `transition` refuses illegal moves and
+  logs every change with its reason (`udl queue log [title]`). Record what belongs together
+  in one transaction (status + history + blocklist). Waiting for a retry is stored
+  (`retry_at`, `retry_count`), never kept in memory. A running download is recognised by the
+  worker that holds it (`Downloader.claim`), never by a timer.
+- **Crash safety:** `crash_test.go` kills the pipeline after every `d.at("step")`, restarts it
+  and checks the item is imported exactly once. A new pipeline step gets its own `d.at`.
+  A shutdown (`stopping(ctx)`) must leave the item as it was: blame nothing, delete nothing.
+- **Disk check (`libraryfiles.go`):** every 6h, "downloaded" items without a usable file are
+  reported in `udl status`, never reset. An empty or missing library root is "offline".
 - **Failure taxonomy (`internal/failure`):** every failure carries a class — `content`,
   `manual`, `missing`, `transport`, `permission`, `local`, `client`, `unknown`. Only
   `content`/`manual` block a release permanently; `local`/`client` record nothing at all
@@ -135,6 +146,7 @@ plaintext (`security set-key-partition-list`), which we don't do.
 ```bash
 udl status                 # daemon, queue, failed (24h), blocklisted (active), parked
 udl doctor                 # all checks + parked items, partials, cooling friends, log size
+udl queue log [title]      # recent status changes and why
 udl queue                  # downloads, including failed ones with their error
 udl blocklist              # blocks in force (--all includes lapsed cooldowns)
 udl plex probe             # measure friends now instead of waiting for traffic

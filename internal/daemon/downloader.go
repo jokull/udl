@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,26 +62,61 @@ type Downloader struct {
 	stop          chan struct{}
 	stopOnce      sync.Once
 	paused        atomic.Bool
-	ppMu          sync.Mutex
-	ppRetry       map[string]*backoff.Gate // category:mediaID → post-processing backoff
 	// downloadWorkers is the number of concurrent download worker goroutines.
 	// Defaults to 4; configurable via daemon.download_workers.
 	downloadWorkers int
-	// inFlight tracks items currently being processed by a worker
-	// ("category:mediaID" → true). The watchdog re-enqueues pending items
-	// every 30s including 'downloading' ones; without this guard a pool of
-	// workers could process the same item twice concurrently.
+	// inFlight holds the items a worker is busy with (see claim). The watchdog
+	// re-enqueues pending items every 30s, so without it two workers could end
+	// up in the same download folder. It is also what tells a running download
+	// from an abandoned one: a timer cannot.
 	inFlight sync.Map
 	// plexFetch transfers Plex friend media with validated, resumable range
 	// requests (see internal/rangefetch).
 	plexFetch *rangefetch.Fetcher
-	// plexMu guards plexRetry, which tracks interruptions of in-progress Plex
-	// downloads so a flaky source backs off instead of restarting from zero.
-	plexMu    sync.Mutex
-	plexRetry map[string]*plexRetryState
-	// lastAttemptPrune throttles server_attempts pruning in the watchdog.
-	lastAttemptPrune time.Time
+	// lastPrune throttles pruning of the logs in the watchdog.
+	lastPrune time.Time
+	// step is called after each step whose completion is safely stored. Tests
+	// use it to stop the pipeline there.
+	step func(string)
 }
+
+func (d *Downloader) at(step string) {
+	if d.step != nil {
+		d.step(step)
+	}
+}
+
+// claim reserves an item for the calling worker. It returns false if another
+// worker has it.
+func (d *Downloader) claim(item database.QueueItem) (release func(), ok bool) {
+	key := queueKey(item)
+	if _, taken := d.inFlight.LoadOrStore(key, struct{}{}); taken {
+		return nil, false
+	}
+	return func() { d.inFlight.Delete(key) }, true
+}
+
+func queueKey(item database.QueueItem) string {
+	return item.Category + ":" + strconv.FormatInt(item.MediaID, 10)
+}
+
+// current re-reads an item that may have been cancelled, finished or grabbed
+// again since it was put in a channel. It returns false if there is nothing to
+// do for it in the given statuses now.
+func (d *Downloader) current(item database.QueueItem, statuses ...string) (database.QueueItem, bool) {
+	now, err := d.svc.db.QueueItem(item.Category, item.MediaID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			d.svc.log.Warn("could not read queue item, skipping", "category", item.Category, "media_id", item.MediaID, "error", err)
+		}
+		return item, false
+	}
+	return *now, !now.Waiting && slices.Contains(statuses, now.Status)
+}
+
+// stopping reports that the daemon is shutting down, as opposed to an item
+// running out of time. Nothing may be concluded from work it cut short.
+func stopping(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
 
 // Pause pauses the download queue processing.
 func (d *Downloader) Pause() { d.paused.Store(true) }
@@ -115,10 +152,8 @@ func NewDownloader(svc *Service, log *slog.Logger) *Downloader {
 		downloadCh:      make(chan database.QueueItem, 32),
 		postProcessCh:   make(chan database.QueueItem, 8),
 		stop:            make(chan struct{}),
-		ppRetry:         make(map[string]*backoff.Gate),
 		downloadWorkers: cfg.Daemon.DownloadWorkers,
 		plexFetch:       newPlexFetcher(),
-		plexRetry:       make(map[string]*plexRetryState),
 	}
 }
 
@@ -131,10 +166,8 @@ func NewDownloaderWithEngine(svc *Service, engine DownloadEngine) *Downloader {
 		downloadCh:      make(chan database.QueueItem, 32),
 		postProcessCh:   make(chan database.QueueItem, 8),
 		stop:            make(chan struct{}),
-		ppRetry:         make(map[string]*backoff.Gate),
 		downloadWorkers: 4,
 		plexFetch:       newPlexFetcher(),
-		plexRetry:       make(map[string]*plexRetryState),
 	}
 }
 
@@ -158,13 +191,7 @@ func (d *Downloader) Start(ctx context.Context) {
 	cfg := d.svc.cfg
 	db := d.svc.db
 
-	// Reset "downloading" → "queued" (NNTP state is lost on restart).
-	// Leave "post_processing" as-is — files are on disk and can be resumed.
-	for _, table := range []string{"movies", "episodes"} {
-		if _, err := db.Exec(fmt.Sprintf(`UPDATE %s SET status = 'queued' WHERE status = 'downloading'`, table)); err != nil {
-			d.svc.log.Error("failed to reset stale downloads", "table", table, "error", err)
-		}
-	}
+	d.recoverInterrupted()
 
 	// Clean up stale .udl-tmp files from interrupted imports (runs in background
 	// because filepath.Walk on a large external library can take minutes).
@@ -182,6 +209,9 @@ func (d *Downloader) Start(ctx context.Context) {
 	} else {
 		d.svc.log.Info("downloader: seeding work channel", "pending", len(pending))
 		for _, item := range pending {
+			if item.Waiting {
+				continue
+			}
 			if item.Status == "post_processing" {
 				d.svc.log.Info("resuming post-processing from previous run", "title", item.Title)
 			}
@@ -203,7 +233,7 @@ func (d *Downloader) Start(ctx context.Context) {
 	// Post-process worker: picks up post_processing items, runs PAR2/RAR/import.
 	go d.postProcessWorker(ctx)
 
-	// Watchdog goroutine: 30s tick, resets stuck items + re-enqueues missed ones.
+	// Watchdog goroutine: 30s tick, re-enqueues missed items and finished waits.
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -218,6 +248,31 @@ func (d *Downloader) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// recoverInterrupted picks up what the previous run left unfinished: downloads
+// go back in the queue, and folders of completed ones are removed. Items in
+// post_processing need nothing: their files are on disk.
+func (d *Downloader) recoverInterrupted() {
+	if n, err := d.svc.db.RequeueInterrupted(); err != nil {
+		d.svc.log.Error("failed to requeue interrupted downloads", "error", err)
+	} else if n > 0 {
+		d.svc.log.Info("requeued interrupted downloads", "count", n)
+	}
+	if d.svc.cfg == nil || d.svc.cfg.Paths.Incomplete == "" {
+		return
+	}
+	dirs, _ := os.ReadDir(d.svc.cfg.Paths.Incomplete)
+	for _, dir := range dirs {
+		category, id, ok := parseIncompleteDirName(dir.Name())
+		if !ok || !dir.IsDir() {
+			continue
+		}
+		if item, err := d.svc.db.QueueItem(category, id); err == nil && item.Status == "downloaded" {
+			d.svc.log.Info("removing folder of a completed download", "dir", dir.Name())
+			_ = os.RemoveAll(filepath.Join(d.svc.cfg.Paths.Incomplete, dir.Name()))
+		}
+	}
 }
 
 // Stop signals the downloader to stop. Safe to call multiple times.
@@ -238,20 +293,18 @@ func (d *Downloader) Stop() {
 	})
 }
 
-// watchdog resets stuck downloads and re-enqueues pending items that were missed.
+// watchdog re-enqueues pending items that no worker has: missed because a
+// channel was full, or done waiting for their next try.
 // Note: failed items are NOT auto-reset here. failAndRetry() handles immediate
 // re-search on failure. Items that exhaust all releases stay 'failed' until the
 // next scheduler sweep finds new indexer results.
 func (d *Downloader) watchdog() {
-	if n, err := d.svc.db.ResetStuckMedia(); err != nil {
-		d.svc.log.Error("watchdog: reset stuck failed", "error", err)
-	} else if n > 0 {
-		d.svc.log.Warn("watchdog: reset stuck downloads", "count", n)
-	}
-
-	// Keep the reputation evidence bounded without hiding recent behaviour.
-	if d.lastAttemptPrune.IsZero() || time.Since(d.lastAttemptPrune) > 6*time.Hour {
-		d.lastAttemptPrune = time.Now()
+	// Keep the evidence bounded without hiding recent behaviour.
+	if d.lastPrune.IsZero() || time.Since(d.lastPrune) > 6*time.Hour {
+		d.lastPrune = time.Now()
+		if _, err := d.svc.db.PruneTransitions(90 * 24 * time.Hour); err != nil {
+			d.svc.log.Warn("watchdog: prune status log failed", "error", err)
+		}
 		if n, err := d.svc.db.PruneServerAttempts(90 * 24 * time.Hour); err != nil {
 			d.svc.log.Warn("watchdog: prune server attempts failed", "error", err)
 		} else if n > 0 {
@@ -265,60 +318,9 @@ func (d *Downloader) watchdog() {
 		return
 	}
 	for _, item := range pending {
-		d.Enqueue(item)
-	}
-}
-
-// processItem dispatches a queue item to the appropriate handler.
-func (d *Downloader) processItem(ctx context.Context, item database.QueueItem) {
-	if ctx.Err() != nil {
-		return
-	}
-
-	// Re-read status from DB — the item may have been failed/completed since it was enqueued.
-	var currentStatus string
-	table := "movies"
-	if item.Category == "episode" {
-		table = "episodes"
-	}
-	if err := d.svc.db.QueryRow(fmt.Sprintf(`SELECT status FROM %s WHERE id = ?`, table), item.MediaID).Scan(&currentStatus); err != nil {
-		d.svc.log.Warn("processItem: could not read current status, skipping", "category", item.Category, "media_id", item.MediaID, "error", err)
-		return
-	}
-	switch currentStatus {
-	case "queued", "downloading", "post_processing":
-		item.Status = currentStatus
-	default:
-		return // no longer active
-	}
-
-	// Back off on post_processing retries after a transient error.
-	if item.Status == "post_processing" && item.ErrorMsg.Valid && strings.Contains(item.ErrorMsg.String, "(retrying)") {
-		if !d.ppGate(item).Until().IsZero() {
-			return
+		if _, busy := d.inFlight.Load(queueKey(item)); !busy && !item.Waiting {
+			d.Enqueue(item)
 		}
-	}
-
-	// A Plex download interrupted mid-transfer waits out its backoff before
-	// resuming; the watchdog re-enqueues it every 30s in the meantime.
-	if item.Source.Valid && item.Source.String == "plex" && d.plexBackoffActive(item) {
-		return
-	}
-
-	d.svc.log.Info("processing download", "category", item.Category, "media_id", item.MediaID, "title", item.Title, "status", item.Status)
-
-	var err error
-	switch {
-	case item.Status == "post_processing":
-		err = d.resumePostProcessing(ctx, item)
-	case item.Source.Valid && item.Source.String == "plex":
-		err = d.processPlexDownload(ctx, item)
-	default:
-		err = d.processUsenetDownload(ctx, item)
-	}
-
-	if err != nil {
-		d.svc.log.Error("download failed", "category", item.Category, "media_id", item.MediaID, "title", item.Title, "error", err)
 	}
 }
 
@@ -344,17 +346,18 @@ func (d *Downloader) downloadWorker(ctx context.Context) {
 				case <-time.After(2 * time.Second):
 				}
 			}
-			key := item.Category + ":" + strconv.FormatInt(item.MediaID, 10)
-			if _, loaded := d.inFlight.LoadOrStore(key, struct{}{}); loaded {
-				// Another worker is already processing this item (watchdog
-				// re-enqueued it). Skip — it will be cleaned up on completion.
-				d.svc.log.Debug("download worker: item already in flight, skipping", "category", item.Category, "media_id", item.MediaID)
+			release, ok := d.claim(item)
+			if !ok {
 				continue
 			}
 			itemCtx, cancel := context.WithTimeout(ctx, 4*time.Hour)
 			d.processDownload(itemCtx, item)
 			cancel()
-			d.inFlight.Delete(key)
+			release()
+			// Hand over only now: the other worker cannot claim it earlier.
+			if item, ok := d.current(item, "post_processing"); ok {
+				d.Enqueue(item)
+			}
 		}
 	}
 }
@@ -378,109 +381,88 @@ func (d *Downloader) postProcessWorker(ctx context.Context) {
 				case <-time.After(2 * time.Second):
 				}
 			}
+			release, ok := d.claim(item)
+			if !ok {
+				continue
+			}
 			itemCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 			d.processPostProcessing(itemCtx, item)
 			cancel()
+			release()
 		}
 	}
 }
 
 // processDownload handles a single download item (NNTP or Plex).
-// Re-reads status from DB to avoid processing stale items.
 func (d *Downloader) processDownload(ctx context.Context, item database.QueueItem) {
 	if ctx.Err() != nil {
 		return
 	}
-
-	// Re-read status from DB.
-	table := "movies"
-	if item.Category == "episode" {
-		table = "episodes"
-	}
-	var currentStatus string
-	if err := d.svc.db.QueryRow(fmt.Sprintf(`SELECT status FROM %s WHERE id = ?`, table), item.MediaID).Scan(&currentStatus); err != nil {
-		d.svc.log.Warn("processDownload: could not read current status, skipping", "category", item.Category, "media_id", item.MediaID, "error", err)
+	item, ok := d.current(item, "queued", "downloading")
+	if !ok {
 		return
 	}
-	switch currentStatus {
-	case "queued", "downloading":
-		item.Status = currentStatus
-	default:
-		return // no longer active or moved to post_processing
-	}
-
-	// A Plex download interrupted mid-transfer waits out its backoff before
-	// resuming; the watchdog re-enqueues it every 30s in the meantime.
-	if item.Source.Valid && item.Source.String == "plex" && d.plexBackoffActive(item) {
-		return
-	}
-
 	d.svc.log.Info("download worker: processing", "category", item.Category, "media_id", item.MediaID, "title", item.Title, "status", item.Status)
 
 	var err error
-	if item.Source.Valid && item.Source.String == "plex" {
+	if isPlexSource(item) {
 		err = d.processPlexDownload(ctx, item)
 	} else {
-		err = d.processUsenetDownloadOnly(ctx, item)
+		err = d.processUsenetDownload(ctx, item)
 	}
+	d.logOutcome(ctx, item, "download failed", err)
+}
 
-	if err != nil {
-		d.svc.log.Error("download failed", "category", item.Category, "media_id", item.MediaID, "title", item.Title, "error", err)
+func (d *Downloader) logOutcome(ctx context.Context, item database.QueueItem, msg string, err error) {
+	switch {
+	case err == nil:
+	case stopping(ctx):
+		d.svc.log.Info("interrupted by shutdown, will resume", "category", item.Category, "media_id", item.MediaID, "title", item.Title)
+	default:
+		d.svc.log.Error(msg, "category", item.Category, "media_id", item.MediaID, "title", item.Title, "error", err)
 	}
 }
 
-// processPostProcessing handles a single post_processing item.
-// Re-reads status from DB to avoid processing stale items.
+// processPostProcessing handles a single post_processing item: unpack and
+// import a finished download, or carry on where a previous try stopped.
 func (d *Downloader) processPostProcessing(ctx context.Context, item database.QueueItem) {
 	if ctx.Err() != nil {
 		return
 	}
-
-	// Re-read status from DB.
-	table := "movies"
-	if item.Category == "episode" {
-		table = "episodes"
-	}
-	var currentStatus string
-	if err := d.svc.db.QueryRow(fmt.Sprintf(`SELECT status FROM %s WHERE id = ?`, table), item.MediaID).Scan(&currentStatus); err != nil {
-		d.svc.log.Warn("processPostProcessing: could not read current status, skipping", "category", item.Category, "media_id", item.MediaID, "error", err)
+	item, ok := d.current(item, "post_processing")
+	if !ok {
 		return
 	}
-	if currentStatus != "post_processing" {
-		return // no longer in post_processing
-	}
-	if !d.ppGate(item).Until().IsZero() {
-		return // failed recently; the watchdog will bring it back
-	}
-
 	d.svc.log.Info("post-process worker: processing", "category", item.Category, "media_id", item.MediaID, "title", item.Title)
+	d.logOutcome(ctx, item, "post-processing failed", d.postProcess(ctx, item))
+}
 
+func (d *Downloader) postProcess(ctx context.Context, item database.QueueItem) error {
 	dlDir := d.downloadDir(item)
-
-	// Check if directory was deleted between enqueue and processing.
 	if _, err := os.Stat(dlDir); os.IsNotExist(err) {
-		if err := d.failAs(item, failure.Local, "post-process: download directory missing"); err != nil {
-			d.svc.log.Error("post-processing failed", "title", item.Title, "error", err)
+		if !exists(d.svc.cfg.Paths.Incomplete) {
+			// The whole drive is gone; the download is probably still on it.
+			return d.deferPostProcessing(item, fmt.Errorf("%s is not there", d.svc.cfg.Paths.Incomplete))
 		}
-		return
+		return d.failAs(item, failure.Local, "post-process: download directory missing")
 	}
-
-	// Check if file was already imported (crash between import and DB update).
-	if dstPath, q := d.expectedLibraryPath(item); dstPath != "" {
-		if _, err := os.Stat(dstPath); err == nil {
-			d.svc.log.Info("post-process: file already imported, completing", "title", item.Title, "path", dstPath)
-			if err := d.completeDownload(item, q, dstPath, dlDir); err != nil {
-				d.svc.log.Error("post-processing complete failed", "title", item.Title, "error", err)
-			}
-			return
+	if rec := readImportRecord(dlDir); rec != nil && !exists(rec.Source) && exists(rec.Dest) {
+		d.svc.log.Info("post-process: file already imported, completing", "title", item.Title, "path", rec.Dest)
+		return d.finishImport(ctx, item, *rec, dlDir)
+	}
+	if isPlexSource(item) {
+		file := finishedPlexFile(dlDir)
+		if file == "" {
+			return d.failAs(item, failure.Local, "post-process: plex download missing", dlDir)
 		}
+		return d.importToLibrary(ctx, item, file, nil, d.plexQuality(item), dlDir)
 	}
+	return d.unpackAndImport(ctx, item, dlDir)
+}
 
-	password := d.readManifestPassword(dlDir)
-	failedSegments := readSegmentHealth(dlDir)
-	if err := d.postProcessImportComplete(ctx, item, dlDir, password, failedSegments); err != nil {
-		d.svc.log.Error("post-processing failed", "category", item.Category, "media_id", item.MediaID, "title", item.Title, "error", err)
-	}
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // readManifestPassword reads the saved manifest.nzb in a download directory
@@ -501,13 +483,15 @@ func (d *Downloader) readManifestPassword(dlDir string) string {
 	return pw
 }
 
-// processUsenetDownloadOnly handles the NNTP download phase only.
-// After download completes, sets status to post_processing and hands off to postProcessCh.
-func (d *Downloader) processUsenetDownloadOnly(ctx context.Context, item database.QueueItem) error {
+// processUsenetDownload handles the NNTP download phase only. It leaves the
+// item in post_processing for the other worker.
+func (d *Downloader) processUsenetDownload(ctx context.Context, item database.QueueItem) error {
 	// 1. Update status to "downloading".
 	if err := d.svc.db.UpdateMediaDownloadStatus(item.Category, item.MediaID, "downloading"); err != nil {
 		return fmt.Errorf("update status to downloading: %w", err)
 	}
+
+	d.at("started")
 
 	// 2. Check disk space before starting.
 	if item.SizeBytes.Valid {
@@ -524,6 +508,9 @@ func (d *Downloader) processUsenetDownloadOnly(ctx context.Context, item databas
 
 	nzbData, err := d.fetchNZB(ctx, nzbURL)
 	if err != nil {
+		if stopping(ctx) {
+			return err
+		}
 		return d.failAndRetryAs(item, classifyError(err), fmt.Sprintf("fetch NZB: %v", err))
 	}
 
@@ -574,7 +561,16 @@ func (d *Downloader) processUsenetDownloadOnly(ctx context.Context, item databas
 		return true
 	}
 
-	_, err = d.engine.Download(ctx, parsed, dlDir, progressFn)
+	// Segment health is written when a download ends, so finding it means this
+	// release is all here and only the handover was lost.
+	if readSegmentHealth(dlDir) < 0 {
+		_, err = d.engine.Download(ctx, parsed, dlDir, progressFn)
+	} else {
+		lastFailedSegments = readSegmentHealth(dlDir)
+	}
+	if stopping(ctx) {
+		return ctx.Err() // whatever the engine says, it was cut short
+	}
 	if healthAborted {
 		return d.failAndRetryAs(item, failure.Missing, fmt.Sprintf("health abort: %d%% segments expired", 100), dlDir)
 	}
@@ -588,28 +584,24 @@ func (d *Downloader) processUsenetDownloadOnly(ctx context.Context, item databas
 
 	// Save segment health for resume (post-process worker reads this).
 	saveSegmentHealth(dlDir, lastFailedSegments)
+	d.at("fetched")
 
-	// 7. Update status to "post_processing" and reset progress for the new phase.
+	// 7. Update status to "post_processing".
 	if err := d.svc.db.UpdateMediaDownloadStatus(item.Category, item.MediaID, "post_processing"); err != nil {
 		return fmt.Errorf("update status to post_processing: %w", err)
 	}
-	_ = d.svc.db.UpdateMediaProgress(item.Category, item.MediaID, 0, 0)
-	_ = d.svc.db.UpdateMediaPhaseLabel(item.Category, item.MediaID, "queued")
-	item.Status = "post_processing"
-
-	// Non-blocking send to post-process worker; watchdog recovers if full.
-	select {
-	case d.postProcessCh <- item:
-	default:
-		d.svc.log.Debug("postProcessCh full, watchdog will pick up", "title", item.Title)
-	}
-
+	d.at("handed to post-processing")
 	return nil
 }
 
-// downloadDir returns the path to the incomplete directory for this item.
+// downloadDir returns the path to the incomplete directory for this item. Plex
+// and Usenet downloads never share files, so they have separate ones.
 func (d *Downloader) downloadDir(item database.QueueItem) string {
-	return filepath.Join(d.svc.cfg.Paths.Incomplete, fmt.Sprintf("%s-%d", item.Category, item.MediaID))
+	name := fmt.Sprintf("%s-%d", item.Category, item.MediaID)
+	if isPlexSource(item) {
+		name = "plex-" + name
+	}
+	return filepath.Join(d.svc.cfg.Paths.Incomplete, name)
 }
 
 // cleanStaleDownloadDir removes the download directory if it contains a manifest.nzb
@@ -685,24 +677,6 @@ const (
 
 // plexBackoff paces resumes of an interrupted Plex download.
 var plexBackoff = backoff.Policy{Base: 30 * time.Second, Max: 30 * time.Minute}
-
-// plexRetryState tracks interruptions of one Plex download across attempts.
-type plexRetryState struct {
-	attempts int
-	best     int64     // most verified bytes seen across attempts
-	next     time.Time // earliest time to try again
-}
-
-func plexQueueKey(item database.QueueItem) string {
-	return item.Category + ":" + strconv.FormatInt(item.MediaID, 10)
-}
-
-// plexDownloadDir is the incomplete directory for a Plex download. It is
-// distinct from downloadDir() (Usenet) because the two pipelines never share
-// files.
-func (d *Downloader) plexDownloadDir(item database.QueueItem) string {
-	return filepath.Join(d.svc.cfg.Paths.Incomplete, fmt.Sprintf("plex-%s-%d", item.Category, item.MediaID))
-}
 
 // isPlexSource reports whether a queue item came from a Plex friend rather
 // than Usenet.
@@ -876,20 +850,30 @@ func (d *Downloader) processPlexDownload(ctx context.Context, item database.Queu
 	dlURL := item.NzbURL.String
 	started := time.Now()
 
-	downloadDir := d.plexDownloadDir(item)
+	downloadDir := d.downloadDir(item)
+	if file := finishedPlexFile(downloadDir); file != "" {
+		if info, err := os.Stat(file); err == nil && item.SizeBytes.Valid && info.Size() == item.SizeBytes.Int64 {
+			d.svc.log.Info("plex download: already complete", "title", item.Title)
+			return d.importPlexDownload(ctx, item, file, downloadDir)
+		}
+		_ = os.Remove(file) // some other copy
+	}
 	if err := os.MkdirAll(downloadDir, 0o755); err != nil {
 		return d.failAs(item, failure.Local, fmt.Sprintf("create download dir: %v", err), downloadDir)
 	}
 
 	res, err := d.plexResource(ctx, item, dlURL)
 	if err != nil {
+		if stopping(ctx) {
+			return err
+		}
 		outcome := database.OutcomeFailed
 		if rangefetch.Retryable(err) {
 			// The attempt itself still happened and still failed on transport;
 			// record it before deferring so the breaker can see a bad run.
 			d.recordPlexAttempt(item, started, 0, 0, 0, database.OutcomeInterrupted,
 				classifyPlexFailure(err), err.Error())
-			return d.deferPlexRetry(item, fmt.Sprintf("probe: %v", err))
+			return d.deferPlexRetry(item, fmt.Sprintf("probe: %v", err), 0)
 		}
 		d.recordPlexAttempt(item, started, 0, 0, 0, outcome, classifyPlexFailure(err), err.Error())
 		return d.failAs(item, classifyPlexFailure(err), fmt.Sprintf("plex download: %v", err), downloadDir)
@@ -908,10 +892,7 @@ func (d *Downloader) processPlexDownload(ctx context.Context, item database.Queu
 	}
 	defer func() { _ = dl.Close() }()
 
-	// A resumed transfer that starts further than any previous attempt is
-	// progress, so its interruption budget starts over.
 	startBytes := dl.Completed()
-	d.notePlexProgress(item, startBytes)
 	if startBytes > 0 {
 		d.svc.log.Info("plex download: resuming partial transfer",
 			"title", item.Title, "completed", startBytes, "total", res.Size)
@@ -919,7 +900,6 @@ func (d *Downloader) processPlexDownload(ctx context.Context, item database.Queu
 
 	lastPct := -1.0
 	err = dl.Run(ctx, func(completed, total int64) {
-		d.notePlexProgress(item, completed)
 		if total <= 0 {
 			return
 		}
@@ -931,11 +911,14 @@ func (d *Downloader) processPlexDownload(ctx context.Context, item database.Queu
 		_ = d.svc.db.UpdateMediaProgress(item.Category, item.MediaID, pct, completed)
 	})
 	if err != nil {
+		if stopping(ctx) {
+			return err
+		}
 		class := classifyPlexFailure(err)
 		if rangefetch.Retryable(err) {
 			d.recordPlexAttempt(item, started, startBytes, dl.Completed(), res.Size,
 				database.OutcomeInterrupted, class, err.Error())
-			return d.deferPlexRetry(item, fmt.Sprintf("download: %v", err))
+			return d.deferPlexRetry(item, fmt.Sprintf("download: %v", err), dl.Completed())
 		}
 		d.recordPlexAttempt(item, started, startBytes, dl.Completed(), res.Size,
 			database.OutcomeFailed, class, err.Error())
@@ -944,6 +927,8 @@ func (d *Downloader) processPlexDownload(ctx context.Context, item database.Queu
 	d.recordPlexAttempt(item, started, startBytes, dl.Completed(), res.Size,
 		database.OutcomeCompleted, "", "")
 
+	d.at("transferred")
+
 	// Run only returns after the file holds exactly total bytes.
 	ext := ".mkv" // most common
 	if strings.Contains(dl.Resource().ContentType, "mp4") {
@@ -951,19 +936,35 @@ func (d *Downloader) processPlexDownload(ctx context.Context, item database.Queu
 	}
 	finalPath := filepath.Join(downloadDir, "plex-download"+ext)
 	if err := os.Rename(partPath, finalPath); err != nil {
-		return d.failAs(item, failure.Local, fmt.Sprintf("rename: %v", err), downloadDir)
+		return d.failAs(item, failure.Local, fmt.Sprintf("rename: %v", err))
 	}
 	_ = os.Remove(partPath + ".meta.json")
 
-	q := d.plexQuality(item)
+	d.at("renamed")
+	return d.importPlexDownload(ctx, item, finalPath, downloadDir)
+}
 
-	dstPath, err := d.importToLibrary(ctx, item, finalPath, nil, q)
-	if err != nil {
-		return d.failAs(item, failure.Local, err.Error(), downloadDir)
+// importPlexDownload imports a finished transfer right away: there is nothing
+// to unpack, so it need not queue behind a long repair. If the import fails the
+// item waits in post_processing like any other.
+func (d *Downloader) importPlexDownload(ctx context.Context, item database.QueueItem, file, downloadDir string) error {
+	if err := d.svc.db.UpdateMediaDownloadStatus(item.Category, item.MediaID, "post_processing"); err != nil {
+		return fmt.Errorf("update status to post_processing: %w", err)
 	}
+	d.at("handed to post-processing")
+	item.RetryCount = 0
+	return d.importToLibrary(ctx, item, file, nil, d.plexQuality(item), downloadDir)
+}
 
-	d.clearPlexRetry(item)
-	return d.completeDownload(item, q, dstPath, downloadDir)
+// finishedPlexFile returns the completed transfer in a Plex download folder.
+// The name is only given to a file that holds every byte.
+func finishedPlexFile(dir string) string {
+	for _, ext := range []string{".mkv", ".mp4"} {
+		if path := filepath.Join(dir, "plex-download"+ext); exists(path) {
+			return path
+		}
+	}
+	return ""
 }
 
 // plexQuality is the quality the friend's server reported when the item was
@@ -1002,183 +1003,33 @@ func (d *Downloader) plexResource(ctx context.Context, item database.QueueItem, 
 // deferPlexRetry keeps the verified partial download and schedules another
 // attempt after a backoff. It deliberately does not blocklist the release: the
 // failure was transport, not a bad candidate.
-func (d *Downloader) deferPlexRetry(item database.QueueItem, msg string) error {
-	key := plexQueueKey(item)
-
-	d.plexMu.Lock()
-	st := d.plexRetry[key]
-	if st == nil {
-		st = &plexRetryState{}
-		d.plexRetry[key] = st
+//
+// done is how many bytes are verified. Getting further than ever before starts
+// the count over, so a slow but advancing source is never abandoned.
+func (d *Downloader) deferPlexRetry(item database.QueueItem, msg string, done int64) error {
+	tries := item.RetryCount + 1
+	if done > item.DownloadedBytes {
+		tries = 1
 	}
-	st.attempts++
-	attempts := st.attempts
-	pause := plexBackoff.Delay(attempts)
-	st.next = time.Now().Add(pause)
-	d.plexMu.Unlock()
-
-	if attempts > maxPlexRetries {
-		d.clearPlexRetry(item)
+	if tries > maxPlexRetries {
 		return d.failAs(item, failure.Transport,
-			fmt.Sprintf("%s (gave up after %d interruptions)", msg, attempts),
-			d.plexDownloadDir(item))
+			fmt.Sprintf("%s (gave up after %d interruptions)", msg, tries), d.downloadDir(item))
 	}
-
-	// Back to 'queued' (with the URL intact) so the watchdog re-enqueues it and
-	// the next attempt opens the same partial file.
-	if err := d.svc.db.UpdateMediaDownloadStatus(item.Category, item.MediaID, "queued"); err != nil {
-		if isDBClosedErr(err) {
-			// Shutting down: the partial and its sidecar are on disk, and
-			// startup resets stale 'downloading' rows, so the resume survives.
-			d.svc.log.Debug("daemon shutting down, leaving interrupted download for resume",
-				"title", item.Title, "server", key)
-		} else {
-			d.svc.log.Error("plex retry: reset to queued failed", "title", item.Title, "error", err)
-		}
+	pause := plexBackoff.Delay(tries)
+	// Back to 'queued' (with the URL intact): the next attempt opens the same
+	// partial file.
+	if err := d.svc.db.DeferMedia(item.Category, item.MediaID, "queued", pause, tries, max(done, item.DownloadedBytes), msg); err != nil {
+		return fmt.Errorf("defer plex download: %w", err)
 	}
-	_ = d.svc.db.UpdateMediaPhaseLabel(item.Category, item.MediaID,
-		fmt.Sprintf("interrupted: %s (resuming in %s)", msg, pause))
-
 	d.svc.log.Warn("plex download interrupted, partial kept for resume",
-		"title", item.Title, "attempt", attempts, "backoff", pause.String(), "error", msg)
+		"title", item.Title, "attempt", tries, "backoff", pause.String(), "error", msg)
 	return nil
 }
 
-// plexBackoffActive reports whether a deferred Plex retry is still cooling down.
-func (d *Downloader) plexBackoffActive(item database.QueueItem) bool {
-	d.plexMu.Lock()
-	defer d.plexMu.Unlock()
-	st := d.plexRetry[plexQueueKey(item)]
-	return st != nil && time.Now().Before(st.next)
-}
-
-// notePlexProgress resets the interruption budget once a transfer gets further
-// than any previous attempt, so a slow but advancing source is never abandoned.
-func (d *Downloader) notePlexProgress(item database.QueueItem, completed int64) {
-	key := plexQueueKey(item)
-	d.plexMu.Lock()
-	defer d.plexMu.Unlock()
-	st := d.plexRetry[key]
-	if st == nil {
-		st = &plexRetryState{}
-		d.plexRetry[key] = st
-	}
-	if completed > st.best {
-		st.best = completed
-		st.attempts = 0
-	}
-}
-
-func (d *Downloader) clearPlexRetry(item database.QueueItem) {
-	d.plexMu.Lock()
-	delete(d.plexRetry, plexQueueKey(item))
-	d.plexMu.Unlock()
-}
-
-// processUsenetDownload handles downloads from Usenet via NZB/NNTP.
-// Pipeline: fetch NZB -> download -> post-process -> import.
-func (d *Downloader) processUsenetDownload(ctx context.Context, item database.QueueItem) error {
-	// 1. Update status to "downloading".
-	if err := d.svc.db.UpdateMediaDownloadStatus(item.Category, item.MediaID, "downloading"); err != nil {
-		return fmt.Errorf("update status to downloading: %w", err)
-	}
-
-	// 2. Check disk space before starting.
-	if item.SizeBytes.Valid {
-		if err := checkDiskSpace(d.svc.cfg.Paths.Incomplete, item.SizeBytes.Int64, 2); err != nil {
-			return d.failAs(item, failure.Local, err.Error())
-		}
-	}
-
-	// 3. Fetch NZB bytes from the item's nzb_url.
-	if !item.NzbURL.Valid || item.NzbURL.String == "" {
-		return d.failAs(item, failure.Client, "download has no NZB URL")
-	}
-	nzbURL := item.NzbURL.String
-
-	nzbData, err := d.fetchNZB(ctx, nzbURL)
-	if err != nil {
-		return d.failAndRetryAs(item, classifyError(err), fmt.Sprintf("fetch NZB: %v", err))
-	}
-
-	// 3. Parse NZB XML.
-	parsed, err := nzb.Parse(bytes.NewReader(nzbData))
-	if err != nil {
-		return d.failAndRetryAs(item, failure.Content, fmt.Sprintf("parse NZB: %v", err))
-	}
-	d.svc.log.Info("usenet: starting NNTP download", "title", item.Title, "files", len(parsed.Files))
-
-	// 4. Create download directory under incomplete.
-	dlDir := d.downloadDir(item)
-
-	// If the dir exists with a different release, clean it to avoid mixed files.
-	d.cleanStaleDownloadDir(dlDir, nzbData)
-
-	if err := os.MkdirAll(dlDir, 0o755); err != nil {
-		return d.failAs(item, failure.Local, fmt.Sprintf("create download dir: %v", err), dlDir)
-	}
-
-	// Extract password from NZB metadata (if present).
-	nzbPassword := parsed.Password()
-	if nzbPassword != "" {
-		d.svc.log.Info("NZB contains archive password", "title", item.Title)
-	}
-
-	// Save NZB for potential resume (includes password metadata).
-	_ = os.WriteFile(filepath.Join(dlDir, "manifest.nzb"), nzbData, 0o644)
-
-	// 5. NNTP Download with progress callback and health abort.
-	var healthAborted bool
-	var lastFailedSegments int
-	progressFn := func(p nntp.Progress) bool {
-		if p.TotalSegments == 0 {
-			return true
-		}
-		lastFailedSegments = p.FailedSegments
-		progress := float64(p.DoneSegments) / float64(p.TotalSegments) * 100
-		_ = d.svc.db.UpdateMediaProgress(item.Category, item.MediaID, progress, p.BytesDownloaded)
-		// Health check: after 100 segments, abort if >50% failed.
-		processed := p.DoneSegments + p.FailedSegments
-		if processed >= 100 && p.FailedSegments > processed/2 {
-			d.svc.log.Warn("health abort: too many segment failures",
-				"title", item.Title, "done", p.DoneSegments, "failed", p.FailedSegments, "total", p.TotalSegments)
-			healthAborted = true
-			return false
-		}
-		return true
-	}
-
-	_, err = d.engine.Download(ctx, parsed, dlDir, progressFn)
-	if healthAborted {
-		return d.failAndRetryAs(item, failure.Missing, fmt.Sprintf("health abort: %d%% segments expired", 100), dlDir)
-	}
-	if err != nil {
-		// Segment failures are expected — PAR2 can repair up to ~10-15% missing data.
-		if strings.Contains(err.Error(), "segments failed") {
-			d.svc.log.Warn("some segments failed, proceeding to PAR2 repair", "title", item.Title, "error", err)
-		} else {
-			return d.failAndRetryAs(item, classifyError(err), fmt.Sprintf("NNTP download: %v", err), dlDir)
-		}
-	}
-
-	// Save segment health for resume.
-	saveSegmentHealth(dlDir, lastFailedSegments)
-
-	// 6. Update status to "post_processing".
-	if err := d.svc.db.UpdateMediaDownloadStatus(item.Category, item.MediaID, "post_processing"); err != nil {
-		return fmt.Errorf("update status to post_processing: %w", err)
-	}
-
-	// 7-10. Post-process, import, complete, cleanup.
-	return d.postProcessImportComplete(ctx, item, dlDir, nzbPassword, lastFailedSegments)
-}
-
-// postProcessImportComplete runs post-processing (PAR2/RAR), imports media files
-// to the library, records completion, and cleans up. Used by both the normal
-// download pipeline and the resume path.
-// failedSegments: 0 = all OK (skip PAR2), >0 = some failed (skip verify), -1 = unknown (full verify+repair).
-func (d *Downloader) postProcessImportComplete(ctx context.Context, item database.QueueItem, downloadDir string, password string, failedSegments int) error {
-	// Reset progress to 0 and clear any stale error for the post-processing phase.
+// unpackAndImport repairs and unpacks a finished Usenet download and imports
+// the video in it.
+func (d *Downloader) unpackAndImport(ctx context.Context, item database.QueueItem, downloadDir string) error {
+	// Clear what the previous try left on display.
 	_ = d.svc.db.UpdateMediaProgress(item.Category, item.MediaID, 0, 0)
 	_ = d.svc.db.UpdateMediaPhaseLabel(item.Category, item.MediaID, "")
 
@@ -1188,22 +1039,22 @@ func (d *Downloader) postProcessImportComplete(ctx context.Context, item databas
 	}
 
 	result, err := postprocess.Process(ctx, downloadDir, d.svc.log, progressFn, postprocess.Options{
-		Password:       password,
-		FailedSegments: failedSegments,
+		Password: d.readManifestPassword(downloadDir),
+		// 0 = all OK (skip PAR2), >0 = some failed (skip verify), -1 = unknown (full verify+repair).
+		FailedSegments: readSegmentHealth(downloadDir),
 	})
 	if err != nil {
+		if stopping(ctx) {
+			return err // startup resumes it
+		}
 		if postprocess.IsPermanent(err) {
 			// Permanent post-processing error (bad RAR, encrypted, etc.) — this NZB is
 			// definitively bad. Blocklist it and immediately try an alternative release.
 			return d.failAndRetryAs(item, failure.Content, fmt.Sprintf("post-processing: %v", err), downloadDir)
 		}
-		if ctx.Err() != nil {
-			return err // shutting down; startup resumes it
-		}
 		// Possibly transient: try again from the last completed stage. If it
-		// keeps failing the release is the problem.
-		if d.ppGate(item).Fails() >= maxPPRetries {
-			d.ppGate(item).Succeed()
+		// keeps failing the release is the problem, unless the disk is.
+		if item.RetryCount >= maxPPRetries && !diskTrouble(err) {
 			return d.failAndRetryAs(item, failure.Content, fmt.Sprintf("post-processing: %v", err), downloadDir)
 		}
 		return d.deferPostProcessing(item, fmt.Errorf("post-processing: %w", err))
@@ -1227,20 +1078,18 @@ func (d *Downloader) postProcessImportComplete(ctx context.Context, item databas
 	if item.NzbName.Valid {
 		nzbName = item.NzbName.String
 	}
-	parsed2 := parser.Parse(nzbName)
-	q := parsed2.Quality
+	d.at("unpacked")
+	return d.importToLibrary(ctx, item, mainMedia, result.SubtitleFiles, parser.Parse(nzbName).Quality, downloadDir)
+}
 
-	dstPath, err := d.importToLibrary(ctx, item, mainMedia, result.SubtitleFiles, q)
-	if err != nil {
-		// The download is good and the trouble is ours (full disk, permissions,
-		// unmounted library). Keep it: fetching it again would not help.
-		if ctx.Err() != nil {
-			return err
+// diskTrouble recognises errors that say nothing about the download.
+func diskTrouble(err error) bool {
+	for _, e := range []error{unix.ENOSPC, unix.EDQUOT, unix.EROFS, unix.EACCES, unix.EPERM, unix.EIO} {
+		if errors.Is(err, e) {
+			return true
 		}
-		return d.deferPostProcessing(item, err)
 	}
-
-	return d.completeDownload(item, q, dstPath, downloadDir)
+	return false
 }
 
 // ppRetryPolicy spaces out post-processing retries. An import may copy many
@@ -1251,25 +1100,14 @@ var ppRetryPolicy = backoff.Policy{Base: 2 * time.Minute, Max: time.Hour}
 // Failed imports have no limit: those are never the release's fault.
 const maxPPRetries = 3
 
-func (d *Downloader) ppGate(item database.QueueItem) *backoff.Gate {
-	key := fmt.Sprintf("%s:%d", item.Category, item.MediaID)
-	d.ppMu.Lock()
-	defer d.ppMu.Unlock()
-	g := d.ppRetry[key]
-	if g == nil {
-		g = &backoff.Gate{}
-		d.ppRetry[key] = g
-	}
-	return g
-}
-
 // deferPostProcessing leaves a finished download in place to be tried again.
 func (d *Downloader) deferPostProcessing(item database.QueueItem, err error) error {
-	pause := d.ppGate(item).Fail(ppRetryPolicy, 0)
-	d.svc.log.Warn("post-processing failed, will retry", "title", item.Title, "in", pause.Round(time.Second), "error", err)
-	// Not SetMediaDownloadError: that marks the item failed, and nothing retries it.
-	_ = d.svc.db.UpdateMediaPhaseLabel(item.Category, item.MediaID, fmt.Sprintf("(retrying) %v", err))
-	_ = d.svc.db.TouchDownload(item.Category, item.MediaID)
+	tries := item.RetryCount + 1
+	pause := ppRetryPolicy.Delay(tries)
+	d.svc.log.Warn("post-processing failed, will retry", "title", item.Title, "try", tries, "in", pause, "error", err)
+	if derr := d.svc.db.DeferMedia(item.Category, item.MediaID, "post_processing", pause, tries, 0, err.Error()); derr != nil {
+		d.svc.log.Error("could not store the wait", "title", item.Title, "error", derr)
+	}
 	return err
 }
 
@@ -1309,84 +1147,104 @@ func describeDir(dir string) []string {
 	return out
 }
 
-// importToLibrary imports a media file (and optional subtitles) to the library.
-// Handles both movie and episode categories. Returns the destination path.
-func (d *Downloader) importToLibrary(ctx context.Context, item database.QueueItem, mediaFile string, subtitleFiles []string, q quality.Quality) (string, error) {
-	mediaExt := filepath.Ext(mediaFile)
+// importRecord is written to the download folder before a file is moved to the
+// library. After a crash it tells a finished move from one that never started.
+type importRecord struct {
+	Source    string
+	Dest      string
+	Quality   string
+	Subtitles []string
+}
 
+const importRecordFile = ".import.json"
+
+func readImportRecord(dlDir string) *importRecord {
+	data, err := os.ReadFile(filepath.Join(dlDir, importRecordFile))
+	if err != nil {
+		return nil
+	}
+	var rec importRecord
+	if json.Unmarshal(data, &rec) != nil || rec.Source == "" || rec.Dest == "" {
+		return nil
+	}
+	return &rec
+}
+
+// importToLibrary moves a media file (and optional subtitles) to the library
+// and completes the item. If it fails, the download is good and the trouble is
+// ours (full disk, permissions, unmounted library), so it is kept and tried
+// again: fetching it once more would not help.
+func (d *Downloader) importToLibrary(ctx context.Context, item database.QueueItem, mediaFile string, subtitles []string, q quality.Quality, dlDir string) error {
+	dst, err := d.libraryPath(item, q, filepath.Ext(mediaFile))
+	if err != nil {
+		return d.deferPostProcessing(item, err)
+	}
+	rec := importRecord{Source: mediaFile, Dest: dst, Quality: q.String(), Subtitles: subtitles}
+	data, err := json.Marshal(rec)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dlDir, importRecordFile), data, 0o644)
+	}
+	if err != nil {
+		return d.deferPostProcessing(item, fmt.Errorf("record import: %w", err))
+	}
+	if _, ok := d.current(item, "post_processing"); !ok {
+		return fmt.Errorf("%s was cancelled, not importing it", item.Title)
+	}
+	if err := organize.ImportCtx(ctx, mediaFile, dst); err != nil {
+		if stopping(ctx) {
+			return err
+		}
+		return d.deferPostProcessing(item, fmt.Errorf("import: %w", err))
+	}
+	return d.finishImport(ctx, item, rec, dlDir)
+}
+
+// finishImport does what is left once the video is in the library.
+func (d *Downloader) finishImport(ctx context.Context, item database.QueueItem, rec importRecord, dlDir string) error {
+	d.at("moved")
+	for _, sub := range rec.Subtitles {
+		if !exists(sub) {
+			continue // imported before a crash
+		}
+		dst := organize.SubtitlePath(rec.Dest, "en", filepath.Ext(sub))
+		if err := organize.ImportCtx(ctx, sub, dst); err != nil {
+			d.svc.log.Warn("failed to import subtitle", "src", sub, "dst", dst, "error", err)
+		}
+	}
+	return d.completeDownload(item, rec.Quality, rec.Dest, dlDir)
+}
+
+// libraryPath is where an item's video belongs.
+func (d *Downloader) libraryPath(item database.QueueItem, q quality.Quality, ext string) (string, error) {
 	switch item.Category {
 	case "movie":
 		movie, err := d.svc.db.GetMovie(item.MediaID)
 		if err != nil {
-			return "", fmt.Errorf("get movie %d: %v", item.MediaID, err)
+			return "", fmt.Errorf("get movie %d: %w", item.MediaID, err)
 		}
-		dstPath := organize.MoviePath(d.svc.cfg.Library.Movies, movie.Title, movie.Year, q, mediaExt)
-		if err := organize.ImportCtx(ctx, mediaFile, dstPath); err != nil {
-			return "", fmt.Errorf("import movie: %v", err)
-		}
-		for _, sub := range subtitleFiles {
-			subExt := filepath.Ext(sub)
-			subDst := organize.SubtitlePath(dstPath, "en", subExt)
-			if err := organize.ImportCtx(ctx, sub, subDst); err != nil {
-				d.svc.log.Warn("failed to import subtitle", "src", sub, "dst", subDst, "error", err)
-			}
-		}
-		if err := d.svc.db.UpdateMovieStatus(movie.ID, "downloaded", q.String(), dstPath); err != nil {
-			d.svc.log.Error("failed to update movie status", "id", movie.ID, "error", err)
-		}
-		return dstPath, nil
-
+		return organize.MoviePath(d.svc.cfg.Library.Movies, movie.Title, movie.Year, q, ext), nil
 	case "episode":
 		ep, err := d.svc.db.GetEpisode(item.MediaID)
 		if err != nil {
-			return "", fmt.Errorf("get episode %d: %v", item.MediaID, err)
+			return "", fmt.Errorf("get episode %d: %w", item.MediaID, err)
 		}
 		series, err := d.svc.db.GetSeries(ep.SeriesID)
 		if err != nil {
-			return "", fmt.Errorf("get series %d: %v", ep.SeriesID, err)
+			return "", fmt.Errorf("get series %d: %w", ep.SeriesID, err)
 		}
-		epTitle := ""
-		if ep.Title.Valid {
-			epTitle = ep.Title.String
-		}
-		dstPath := organize.EpisodePath(
-			d.svc.cfg.Library.TV, series.Title, series.Year,
-			ep.Season, ep.Episode, epTitle, q, mediaExt,
-		)
-		if err := organize.ImportCtx(ctx, mediaFile, dstPath); err != nil {
-			return "", fmt.Errorf("import episode: %v", err)
-		}
-		for _, sub := range subtitleFiles {
-			subExt := filepath.Ext(sub)
-			subDst := organize.SubtitlePath(dstPath, "en", subExt)
-			if err := organize.ImportCtx(ctx, sub, subDst); err != nil {
-				d.svc.log.Warn("failed to import subtitle", "src", sub, "dst", subDst, "error", err)
-			}
-		}
-		if err := d.svc.db.UpdateEpisodeStatus(ep.ID, "downloaded", q.String(), dstPath); err != nil {
-			d.svc.log.Error("failed to update episode status", "id", ep.ID, "error", err)
-		}
-		return dstPath, nil
-
+		return organize.EpisodePath(d.svc.cfg.Library.TV, series.Title, series.Year,
+			ep.Season, ep.Episode, ep.Title.String, q, ext), nil
 	default:
 		return "", fmt.Errorf("unknown category: %s", item.Category)
 	}
 }
 
 // completeDownload records completion in the DB and cleans up the download directory.
-// Uses a transaction to atomically clear download fields and record history.
-func (d *Downloader) completeDownload(item database.QueueItem, q quality.Quality, dstPath, downloadDir string) error {
-	nzbName := ""
-	if item.NzbName.Valid {
-		nzbName = item.NzbName.String
+func (d *Downloader) completeDownload(item database.QueueItem, quality, dstPath, downloadDir string) error {
+	if err := d.svc.db.CompleteDownload(item.Category, item.MediaID, item.Title, item.NzbName.String, quality, dstPath); err != nil {
+		return fmt.Errorf("complete download: %w", err)
 	}
-
-	// Atomically clear download fields and record history in one transaction.
-	if err := d.svc.db.CompleteDownloadTx(item.Category, item.MediaID, item.Title, nzbName, q.String()); err != nil {
-		return fmt.Errorf("complete download transaction: %w", err)
-	}
-
-	d.ppGate(item).Succeed()
+	d.at("completed")
 
 	if err := os.RemoveAll(downloadDir); err != nil {
 		d.svc.log.Warn("failed to remove download directory", "dir", downloadDir, "error", err)
@@ -1403,73 +1261,6 @@ func (d *Downloader) completeDownload(item database.QueueItem, q quality.Quality
 	}
 
 	return nil
-}
-
-// resumePostProcessing resumes a download that was in post_processing when the
-// daemon crashed. Files are already on disk in the incomplete directory.
-func (d *Downloader) resumePostProcessing(ctx context.Context, item database.QueueItem) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-
-	dlDir := d.downloadDir(item)
-
-	// Edge case: directory was deleted between crash and restart.
-	if _, err := os.Stat(dlDir); os.IsNotExist(err) {
-		return d.failAs(item, failure.Local, "resume: download directory missing")
-	}
-
-	// Check if file was already imported to library.
-	if dstPath, q := d.expectedLibraryPath(item); dstPath != "" {
-		if _, err := os.Stat(dstPath); err == nil {
-			d.svc.log.Info("resume: file already imported, completing",
-				"title", item.Title, "path", dstPath)
-			return d.completeDownload(item, q, dstPath, dlDir)
-		}
-	}
-
-	password := d.readManifestPassword(dlDir)
-	failedSegments := readSegmentHealth(dlDir)
-	return d.postProcessImportComplete(ctx, item, dlDir, password, failedSegments)
-}
-
-// expectedLibraryPath computes where the file would be imported based on the
-// item's metadata. Returns empty string if the path can't be determined.
-func (d *Downloader) expectedLibraryPath(item database.QueueItem) (string, quality.Quality) {
-	nzbName := ""
-	if item.NzbName.Valid {
-		nzbName = item.NzbName.String
-	}
-	parsed2 := parser.Parse(nzbName)
-	q := parsed2.Quality
-
-	switch item.Category {
-	case "movie":
-		movie, err := d.svc.db.GetMovie(item.MediaID)
-		if err != nil {
-			return "", q
-		}
-		return organize.MoviePath(d.svc.cfg.Library.Movies, movie.Title, movie.Year, q, ".mkv"), q
-
-	case "episode":
-		ep, err := d.svc.db.GetEpisode(item.MediaID)
-		if err != nil {
-			return "", q
-		}
-		series, err := d.svc.db.GetSeries(ep.SeriesID)
-		if err != nil {
-			return "", q
-		}
-		epTitle := ""
-		if ep.Title.Valid {
-			epTitle = ep.Title.String
-		}
-		return organize.EpisodePath(
-			d.svc.cfg.Library.TV, series.Title, series.Year,
-			ep.Season, ep.Episode, epTitle, q, ".mkv",
-		), q
-	}
-	return "", q
 }
 
 // failEvent classifies a failure message into a descriptive history event.
@@ -1505,45 +1296,36 @@ func failEvent(msg string) string {
 // point the retry budget resets and the next batch of releases is tried.
 const maxAutoRetries = 5
 
-// fail marks the media item as failed, records a history event, blocklists the release,
-// and returns an error. If cleanupDir is provided, the directory is removed.
-// This is the low-level failure handler — callers that want automatic retry should
-// use failAndRetry() instead.
-func (d *Downloader) fail(item database.QueueItem, msg string, cleanupDir ...string) error {
-	return d.failAs(item, failure.Unknown, msg, cleanupDir...)
-}
-
-// failAs is fail() with an explicit failure class. The class decides whether the
-// release is remembered at all (only a release that arrived wrong, or that the
-// user rejected, is remembered permanently) and how long the item waits before
-// trying again.
+// failAs gives up on a download: it marks the item failed, records a history
+// event, remembers the release if it is to blame, and returns an error. If
+// cleanupDir is given, the directory is removed. Callers that want another
+// release right away use failAndRetryAs instead.
+//
+// The class decides whether the release is remembered at all (only a release
+// that arrived wrong, or that the user rejected, is remembered permanently) and
+// how long the item waits before trying again.
 func (d *Downloader) failAs(item database.QueueItem, class failure.Class, msg string, cleanupDir ...string) error {
-	if err := d.svc.db.SetMediaDownloadError(item.Category, item.MediaID, msg); err != nil {
-		d.svc.log.Error("failed to set download error", "title", item.Title, "error", err)
-	}
-
-	nzbName := ""
-	if item.NzbName.Valid {
-		nzbName = item.NzbName.String
-	}
-
-	// Record failure in history with a descriptive event.
-	if err := d.svc.db.AddHistory(item.Category, item.MediaID, item.Title, failEvent(msg), nzbName, ""); err != nil {
-		d.svc.log.Error("failed to record failure history", "title", item.Title, "error", err)
-	}
-	if nzbName != "" && !isPlexSource(item) && !class.BlamesUs() {
-		if err := d.svc.db.AddBlocklist(item.Category, item.MediaID, nzbName, msg, class); err != nil {
-			d.svc.log.Error("failed to blocklist release", "title", item.Title, "release", nzbName, "error", err)
-		}
-	} else if class.BlamesUs() {
+	release := item.NzbName.String
+	dbErr := d.svc.db.FailDownload(item.Category, item.MediaID, database.Failure{
+		Title: item.Title, Event: failEvent(msg), Message: msg, Release: release, Class: class,
+		// A Plex item's "nzb name" is the friend's server name, not a release:
+		// blocklisting it would pollute the release blocklist and the Usenet retry
+		// budget (which counts blocklist rows per media). Server problems are
+		// recorded in server_attempts and acted on by the source breaker instead.
+		Block: release != "" && !isPlexSource(item),
+	})
+	switch {
+	case errors.Is(dbErr, database.ErrTransition):
+		d.svc.log.Info("download was cancelled meanwhile", "title", item.Title, "error", msg)
+	case dbErr != nil:
+		// The files stay: the item is still active and will come back to them.
+		return fmt.Errorf("record failure %q: %w", msg, dbErr)
+	case class.BlamesUs():
 		// Our own fault: say so, and do not hold the release responsible.
 		d.svc.log.Warn("failure was local, release not blocklisted",
-			"title", item.Title, "release", nzbName, "class", class.String())
+			"title", item.Title, "release", release, "class", class.String())
 	}
-	// A Plex item's "nzb name" is the friend's server name, not a release:
-	// blocklisting it would pollute the release blocklist and the Usenet retry
-	// budget (which counts blocklist rows per media). Server problems are
-	// recorded in server_attempts and acted on by the source breaker instead.
+	d.at("failed")
 
 	for _, dir := range cleanupDir {
 		if dir != "" {
@@ -1552,25 +1334,31 @@ func (d *Downloader) failAs(item database.QueueItem, class failure.Class, msg st
 			}
 		}
 	}
-	return fmt.Errorf("%s %d (%s): %s", item.Category, item.MediaID, item.Title, msg)
+	if dbErr != nil {
+		return dbErr
+	}
+	return &failedError{fmt.Sprintf("%s %d (%s): %s", item.Category, item.MediaID, item.Title, msg)}
 }
 
-// failAndRetry calls fail() to blocklist the release and clean up, then immediately
-// re-searches indexers for an alternative release. If a new release is found and
-// enqueued, it dispatches it to the download worker. If all releases are exhausted,
-// the item stays in 'failed' status.
+// failedError is returned by failAs once the item is marked failed.
+type failedError struct{ msg string }
+
+func (e *failedError) Error() string { return e.msg }
+
+// failAndRetryAs gives up on a release like failAs, then immediately
+// re-searches indexers for an alternative. If all releases are exhausted, the
+// item stays in 'failed' status.
 //
 // Uses the blocklist count (within the last hour) as a persistent retry budget
 // instead of in-memory state, so it survives daemon restarts. After the scheduler
 // resets an item to 'wanted' (2h episodes, 6h movies), the 1-hour window means
 // the retry budget is fresh for the next failure chain.
-func (d *Downloader) failAndRetry(item database.QueueItem, msg string, cleanupDir ...string) error {
-	return d.failAndRetryAs(item, failure.Unknown, msg, cleanupDir...)
-}
-
-// failAndRetryAs is failAndRetry() with an explicit failure class.
 func (d *Downloader) failAndRetryAs(item database.QueueItem, class failure.Class, msg string, cleanupDir ...string) error {
 	failErr := d.failAs(item, class, msg, cleanupDir...)
+	var failed *failedError
+	if !errors.As(failErr, &failed) {
+		return failErr // cancelled by the user: do not look for another
+	}
 
 	// Use recent blocklist entries as a persistent retry budget.
 	tried, _ := d.svc.db.RecentBlocklistCountForMedia(item.Category, item.MediaID, 1*time.Hour)
@@ -1817,21 +1605,33 @@ func (d *Downloader) HealthChecks() []HealthCheck {
 		}
 	}
 
-	// f) Stuck downloads.
+	// f) Downloads that get nowhere: no worker has had one for hours, or the
+	// same step keeps failing (a full disk, an unmounted library).
 	if db != nil {
 		var stuckCount int
 		_ = db.QueryRow(`
 			SELECT COUNT(*) FROM (
-				SELECT id FROM movies WHERE status IN ('downloading', 'post_processing') AND download_started_at IS NOT NULL AND download_started_at < datetime('now', '-2 hours')
+				SELECT status, download_started_at, retry_at FROM movies
 				UNION ALL
-				SELECT id FROM episodes WHERE status IN ('downloading', 'post_processing') AND download_started_at IS NOT NULL AND download_started_at < datetime('now', '-2 hours')
-			)`).Scan(&stuckCount)
+				SELECT status, download_started_at, retry_at FROM episodes
+			) WHERE status IN ('downloading', 'post_processing') AND retry_at IS NULL
+			    AND download_started_at < datetime('now', '-7 hours')`).Scan(&stuckCount)
 		if stuckCount > 0 {
 			checks = append(checks, HealthCheck{
 				Name:    "stuck",
 				Status:  "warning",
-				Message: fmt.Sprintf("%d download(s) stuck > 2h", stuckCount),
+				Message: fmt.Sprintf("%d download(s) running > 7h", stuckCount),
 			})
+		}
+		pending, _ := db.PendingMedia()
+		for _, item := range pending {
+			if item.RetryCount >= 3 {
+				checks = append(checks, HealthCheck{
+					Name:    "retrying:" + item.Title,
+					Status:  "warning",
+					Message: fmt.Sprintf("failed %d times, %s", item.RetryCount, item.ErrorMsg.String),
+				})
+			}
 		}
 	}
 

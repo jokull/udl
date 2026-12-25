@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jokull/udl/internal/backoff"
 	"github.com/jokull/udl/internal/database"
 )
 
@@ -38,9 +37,6 @@ func TestFailedImportKeepsTheDownload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(`UPDATE movies SET download_started_at = datetime('now', '-3 hours')`); err != nil {
-		t.Fatal(err)
-	}
 	video := filepath.Join(d.downloadDir(item), "out.mkv")
 	if err := os.MkdirAll(filepath.Dir(video), 0o755); err != nil {
 		t.Fatal(err)
@@ -56,18 +52,17 @@ func TestFailedImportKeepsTheDownload(t *testing.T) {
 	if m, _ := db.GetMovie(id); m.Status != "post_processing" {
 		t.Errorf("status = %s, want post_processing so it is retried", m.Status)
 	}
-	if n, err := db.ResetStuckMedia(); err != nil || n != 0 {
-		t.Errorf("reset %d waiting imports to be downloaded again (err %v)", n, err)
-	}
 
 	// The library is back, but the pause is not over: the watchdog's next
-	// round must not retry yet.
+	// round must not retry yet, and neither must a restarted daemon.
 	cfg.Library.Movies = t.TempDir()
+	d = NewDownloaderWithEngine(testSvc(cfg, db), nil)
+	d.recoverInterrupted()
 	d.processPostProcessing(context.Background(), item)
 	if m, _ := db.GetMovie(id); m.Status == "downloaded" {
 		t.Error("retried during the pause")
 	}
-	d.ppGate(item).Succeed()
+	endWait(t, db)
 	d.processPostProcessing(context.Background(), item)
 	if m, _ := db.GetMovie(id); m.Status != "downloaded" {
 		t.Errorf("status = %s after the library came back, want downloaded", m.Status)
@@ -150,21 +145,19 @@ func TestUnpackingGivesUpEventually(t *testing.T) {
 		if blocked, _ := db.IsBlocklisted("movie", id, release); blocked {
 			t.Fatalf("gave up before try %d", try)
 		}
-		if err := d.postProcessImportComplete(context.Background(), item, dir, "", 0); err == nil {
-			t.Fatal("unpacking a directory succeeded")
-		}
-		expireGate(d, item)
+		// A new downloader each time: a restart must not start the count over.
+		NewDownloaderWithEngine(testSvc(cfg, db), nil).processPostProcessing(context.Background(), item)
+		endWait(t, db)
 	}
 	if blocked, _ := db.IsBlocklisted("movie", id, release); !blocked {
 		t.Error("still retrying a release that never unpacks")
 	}
 }
 
-// expireGate ends the current pause but keeps the failure count.
-func expireGate(d *Downloader, item database.QueueItem) {
-	fails := d.ppGate(item).Fails()
-	d.ppGate(item).Succeed()
-	for range fails {
-		d.ppGate(item).Fail(backoff.Policy{}, 0)
+// endWait lets the pauses run out.
+func endWait(t *testing.T, db *database.DB) {
+	t.Helper()
+	if _, err := db.Exec(`UPDATE movies SET retry_at = datetime('now', '-1 second') WHERE retry_at IS NOT NULL`); err != nil {
+		t.Fatal(err)
 	}
 }

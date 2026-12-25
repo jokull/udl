@@ -102,6 +102,8 @@ type QueueItem struct {
 	Source          sql.NullString
 	StartedAt       sql.NullString
 	AddedAt         sql.NullString
+	RetryCount      int  // failed tries of the current step
+	Waiting         bool // paused until its next try
 }
 
 // Indexer represents a Newznab-compatible indexer.

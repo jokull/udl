@@ -354,20 +354,25 @@ func (s *Service) rejectReason(cfg *config.Config, sr ScoredRelease, ctx GrabCon
 	return ""
 }
 
+func usenetGrab(category string, id int64, sr ScoredRelease) database.Grab {
+	return database.Grab{
+		Category: category, MediaID: id, Title: sr.Parsed.Title,
+		URL: sr.Release.Link, Release: sr.Release.Title, Size: sr.Release.Size,
+		Source: "usenet", Quality: sr.Quality.String(),
+	}
+}
+
 // grabUsenet enqueues a release and hands it to the downloader. Returns false
 // if the item is already being downloaded.
 func (s *Service) grabUsenet(sr ScoredRelease, ctx GrabContext, via string) (bool, error) {
 	// Atomic: only succeeds if the item is wanted or failed.
-	enqueued, err := s.db.EnqueueDownload(ctx.Category, ctx.MediaID, sr.Release.Link, sr.Release.Title, sr.Release.Size, "usenet")
+	enqueued, err := s.db.EnqueueDownload(usenetGrab(ctx.Category, ctx.MediaID, sr))
 	if err != nil {
 		return false, fmt.Errorf("enqueue download: %w", err)
 	}
 	if !enqueued {
 		s.log.Debug("already active", "title", sr.Release.Title, "category", ctx.Category)
 		return false, nil
-	}
-	if err := s.db.AddHistory(ctx.Category, ctx.MediaID, sr.Parsed.Title, "grabbed", sr.Release.Title, sr.Quality.String()); err != nil {
-		s.log.Error("failed to record grab history", "error", err)
 	}
 	s.log.Info("grabbed release",
 		"title", sr.Release.Title,
@@ -470,17 +475,16 @@ func (s *Service) grabFromPlex(ctx GrabContext) (bool, error) {
 	}
 
 	sourceName := fmt.Sprintf("plex:%s", match.ServerName)
-	enqueued, err := s.db.EnqueueDownload(ctx.Category, ctx.MediaID, info.URL, sourceName, info.Size, "plex")
+	enqueued, err := s.db.EnqueueDownload(database.Grab{
+		Category: ctx.Category, MediaID: ctx.MediaID, Title: ctx.Title,
+		URL: info.URL, Release: sourceName, Size: info.Size, Source: "plex", Quality: match.Quality.String(),
+	})
 	if err != nil {
 		return false, fmt.Errorf("enqueue plex download: %w", err)
 	}
 	if !enqueued {
 		s.log.Debug("already active, skipping plex grab", "title", ctx.Title)
 		return false, nil
-	}
-
-	if err := s.db.AddHistory(ctx.Category, ctx.MediaID, ctx.Title, "grabbed", sourceName, match.Quality.String()); err != nil {
-		s.log.Error("failed to record plex grab history", "error", err)
 	}
 
 	reliability, mbps := "unknown", 0.0
@@ -605,6 +609,12 @@ func (s *Service) SearchWantedMovies() error {
 		s.log.Error("movie sweep: reset failed media", "error", err)
 	} else if n > 0 {
 		s.log.Info("movie sweep: reset stale failed movies to wanted", "count", n)
+	}
+
+	if n, err := s.db.UnparkMedia("movie", grabParkWindow); err != nil {
+		s.log.Error("movie sweep: unpark movies", "error", err)
+	} else if n > 0 {
+		s.log.Info("movie sweep: parked movies get another chance", "count", n)
 	}
 
 	movies, err := s.db.WantedMovies()

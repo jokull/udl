@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jokull/udl/internal/config"
@@ -45,6 +46,7 @@ type Service struct {
 	log      *slog.Logger
 
 	shadowRebuilds shadowRebuildState
+	libraryFiles   atomic.Pointer[[]HealthCheck] // last result of libraryFilesCheck
 
 	batchSearchMu      sync.Mutex
 	batchSearchRunning bool
@@ -926,16 +928,12 @@ func (s *Service) GrabMovieRelease(args *GrabMovieReleaseArgs, reply *GrabMovieR
 	}
 
 	// Enqueue directly on the media item.
-	enqueued, err := s.db.EnqueueDownload("movie", movie.ID, sr.Release.Link, sr.Release.Title, sr.Release.Size, "usenet")
+	enqueued, err := s.db.EnqueueDownload(usenetGrab("movie", movie.ID, sr))
 	if err != nil {
 		return fmt.Errorf("GrabMovieRelease: enqueue: %w", err)
 	}
 	if !enqueued {
 		return fmt.Errorf("GrabMovieRelease: could not enqueue %q (may already be active)", movie.Title)
-	}
-
-	if err := s.db.AddHistory("movie", movie.ID, sr.Parsed.Title, "grabbed", sr.Release.Title, sr.Quality.String()); err != nil {
-		s.log.Error("failed to record grab history", "error", err)
 	}
 
 	s.log.Info("manual grab",
@@ -1044,22 +1042,12 @@ func (s *Service) GrabEpisodeRelease(args *GrabEpisodeReleaseArgs, reply *GrabEp
 		return fmt.Errorf("GrabEpisodeRelease: S%02dE%02d is %s, not available for download", args.Season, args.Episode, ep.Status)
 	}
 
-	enqueued, err := s.db.EnqueueDownload("episode", ep.ID, sr.Release.Link, sr.Release.Title, sr.Release.Size, "usenet")
+	enqueued, err := s.db.EnqueueDownload(usenetGrab("episode", ep.ID, sr))
 	if err != nil {
 		return fmt.Errorf("GrabEpisodeRelease: enqueue: %w", err)
 	}
 	if !enqueued {
 		return fmt.Errorf("GrabEpisodeRelease: could not enqueue (may already be active)")
-	}
-
-	title := series.Title
-	if ep.Title.Valid {
-		title = fmt.Sprintf("%s S%02dE%02d %s", series.Title, args.Season, args.Episode, ep.Title.String)
-	} else {
-		title = fmt.Sprintf("%s S%02dE%02d", series.Title, args.Season, args.Episode)
-	}
-	if err := s.db.AddHistory("episode", ep.ID, title, "grabbed", sr.Release.Title, sr.Quality.String()); err != nil {
-		s.log.Error("failed to record grab history", "error", err)
 	}
 
 	s.log.Info("manual grab",
@@ -1311,6 +1299,27 @@ func (s *Service) ClearQueue(args *ClearQueueArgs, reply *ClearQueueReply) error
 	return nil
 }
 
+// StatusLogArgs selects entries of the status log.
+type StatusLogArgs struct {
+	Title string // part of a title; empty for everything
+	Limit int
+}
+
+// StatusLogReply contains the reply for the StatusLog RPC method.
+type StatusLogReply struct {
+	Entries []database.Transition
+}
+
+// StatusLog returns the latest status changes and why they happened.
+func (s *Service) StatusLog(args *StatusLogArgs, reply *StatusLogReply) error {
+	entries, err := s.db.Transitions(args.Title, args.Limit)
+	if err != nil {
+		return fmt.Errorf("StatusLog: %w", err)
+	}
+	reply.Entries = entries
+	return nil
+}
+
 // PauseAll pauses all active downloads.
 func (s *Service) PauseAll(args *Empty, reply *Empty) error {
 	if s.dl == nil {
@@ -1339,11 +1348,8 @@ func (s *Service) EvictQueue(args *EvictQueueArgs, reply *EvictQueueReply) error
 		if err != nil {
 			return fmt.Errorf("EvictQueue: %w", err)
 		}
-		if err := s.db.ClearMediaDownloadFields("movie", movie.ID); err != nil {
-			return fmt.Errorf("EvictQueue: clear fields: %w", err)
-		}
-		if err := s.db.UpdateMovieStatus(movie.ID, "wanted", "", ""); err != nil {
-			return fmt.Errorf("EvictQueue: update status: %w", err)
+		if err := s.db.CancelDownload("movie", movie.ID); err != nil {
+			return fmt.Errorf("EvictQueue: %w", err)
 		}
 		reply.Title = movie.Title
 	case "episode":
@@ -1358,11 +1364,8 @@ func (s *Service) EvictQueue(args *EvictQueueArgs, reply *EvictQueueReply) error
 		if ep == nil {
 			return fmt.Errorf("EvictQueue: episode S%02dE%02d not found", args.Season, args.Episode)
 		}
-		if err := s.db.ClearMediaDownloadFields("episode", ep.ID); err != nil {
-			return fmt.Errorf("EvictQueue: clear fields: %w", err)
-		}
-		if err := s.db.UpdateEpisodeStatus(ep.ID, "wanted", "", ""); err != nil {
-			return fmt.Errorf("EvictQueue: update status: %w", err)
+		if err := s.db.CancelDownload("episode", ep.ID); err != nil {
+			return fmt.Errorf("EvictQueue: %w", err)
 		}
 		reply.Title = fmt.Sprintf("%s S%02dE%02d", series.Title, args.Season, args.Episode)
 	default:
@@ -1470,6 +1473,9 @@ func (s *Service) Status(args *Empty, reply *StatusReply) error {
 		reply.Checks = s.dl.HealthChecks()
 	}
 	reply.Checks = append(reply.Checks, s.shadowChecks()...)
+	if c := s.libraryFiles.Load(); c != nil {
+		reply.Checks = append(reply.Checks, *c...)
+	}
 	if n, err := s.db.FailedMediaCount24h(); err == nil {
 		reply.FailedCount = n
 	}
@@ -3035,15 +3041,15 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 					return "", err
 				}
 			}
-			enqueued, err := db.EnqueueDownload(category, mediaID, nzbURL, nzbName, size, "usenet")
+			enqueued, err := db.EnqueueDownload(database.Grab{
+				Category: category, MediaID: mediaID, Title: nzbName,
+				URL: nzbURL, Release: nzbName, Size: size, Source: "usenet", Quality: qualityStr,
+			})
 			if err != nil {
 				return "", fmt.Errorf("enqueue: %w", err)
 			}
 			if !enqueued {
 				return "", fmt.Errorf("could not enqueue (may already be active or not in wanted/failed state)")
-			}
-			if err := db.AddHistory(category, mediaID, nzbName, "grabbed", nzbName, qualityStr); err != nil {
-				svc.log.Error("failed to record grab history", "error", err)
 			}
 			svc.log.Info("manual grab", "category", category, "id", mediaID, "release", nzbName, "quality", qualityStr)
 			return nzbName, nil

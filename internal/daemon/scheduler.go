@@ -39,6 +39,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.searchLoop(ctx)
 	go s.refreshLoop(ctx)
 	go s.shadowRebuildLoop(ctx)
+	go s.libraryFilesLoop(ctx)
 	if s.seerr != nil {
 		go s.seerrApproveLoop(ctx)
 	}
@@ -86,6 +87,12 @@ func (s *Scheduler) runEpisodeSearch() {
 		s.svc.log.Error("episode search: reset failed episodes", "error", err)
 	} else if n > 0 {
 		s.svc.log.Info("episode search: reset stale failed episodes to wanted", "count", n)
+	}
+
+	if n, err := s.svc.db.UnparkMedia("episode", grabParkWindow); err != nil {
+		s.svc.log.Error("episode search: unpark episodes", "error", err)
+	} else if n > 0 {
+		s.svc.log.Info("episode search: parked episodes get another chance", "count", n)
 	}
 
 	episodes, err := s.svc.db.SearchableEpisodes(5)

@@ -26,6 +26,10 @@ func testService(t *testing.T) (*Service, *database.DB) {
 	os.MkdirAll(cfg.Library.Movies, 0o755)
 	os.MkdirAll(cfg.Library.TV, 0o755)
 	os.MkdirAll(cfg.Paths.Incomplete, 0o755)
+	// An empty library counts as an unplugged drive.
+	for _, dir := range []string{cfg.Library.Movies, cfg.Library.TV} {
+		os.WriteFile(filepath.Join(dir, "notes.txt"), nil, 0o644)
+	}
 
 	svc := &Service{cfg: cfg, db: db, log: quietLogger()}
 	return svc, db
@@ -148,6 +152,7 @@ func TestLibraryCleanup_Orphans(t *testing.T) {
 	}
 
 	svc := &Service{
+		log: quietLogger(),
 		cfg: cfg,
 		db:  db,
 	}
@@ -215,7 +220,7 @@ func TestLibraryCleanup_Misnamed(t *testing.T) {
 		},
 	}
 
-	svc := &Service{cfg: cfg, db: db}
+	svc := &Service{cfg: cfg, db: db, log: quietLogger()}
 
 	var reply LibraryCleanupReply
 	err = svc.LibraryCleanup(&LibraryCleanupArgs{}, &reply)
@@ -274,7 +279,7 @@ func TestLibraryCleanup_RenameExecute(t *testing.T) {
 		},
 	}
 
-	svc := &Service{cfg: cfg, db: db}
+	svc := &Service{cfg: cfg, db: db, log: quietLogger()}
 
 	var reply LibraryCleanupReply
 	err = svc.LibraryCleanup(&LibraryCleanupArgs{Rename: true, Execute: true}, &reply)
@@ -619,6 +624,7 @@ func TestPruneIncomplete_SkipsActive(t *testing.T) {
 	svc, db := testService(t)
 
 	movieID, _ := db.AddMovie(10001, "tt1000100", "Active Movie", 2024, "", "")
+	enqueueItem(t, db, "movie", movieID, "http://x", "Active", 1, "usenet")
 	db.UpdateMediaDownloadStatus("movie", movieID, "downloading")
 
 	dirName := fmt.Sprintf("movie-%d", movieID)
@@ -674,6 +680,7 @@ func TestPruneIncomplete_PlexActiveNotPruned(t *testing.T) {
 	svc, db := testService(t)
 
 	movieID, _ := db.AddMovie(10001, "tt1000100", "Active Plex Movie", 2024, "", "")
+	enqueueItem(t, db, "movie", movieID, "http://x", "Active", 1, "usenet")
 	db.UpdateMediaDownloadStatus("movie", movieID, "downloading")
 
 	dirName := fmt.Sprintf("plex-movie-%d", movieID)

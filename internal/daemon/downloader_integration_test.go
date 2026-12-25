@@ -236,7 +236,7 @@ func testSvc(cfg *config.Config, db *database.DB) *Service {
 // enqueueItem creates a QueueItem for testing by enqueueing a download on the media item.
 func enqueueItem(t *testing.T, db *database.DB, category string, mediaID int64, nzbURL, nzbName string, size int64, source string) database.QueueItem {
 	t.Helper()
-	ok, err := db.EnqueueDownload(category, mediaID, nzbURL, nzbName, size, source)
+	ok, err := db.EnqueueDownload(database.Grab{Category: category, MediaID: mediaID, Title: nzbName, URL: nzbURL, Release: nzbName, Size: size, Source: source})
 	if err != nil {
 		t.Fatalf("EnqueueDownload: %v", err)
 	}
@@ -253,6 +253,12 @@ func enqueueItem(t *testing.T, db *database.DB, category string, mediaID int64, 
 		SizeBytes: database.NullInt(size),
 		Source:    database.NullStr(source),
 	}
+}
+
+// processItem takes one item through the whole pipeline, like the two workers.
+func (d *Downloader) processItem(ctx context.Context, item database.QueueItem) {
+	d.processDownload(ctx, item)
+	d.processPostProcessing(ctx, item)
 }
 
 func fileExists(path string) bool {
@@ -760,10 +766,12 @@ func TestPipeline_FailedPlexServer(t *testing.T) {
 	}
 
 	// Once the interruption budget is spent the download fails for real so the
-	// scheduler can look for another source. Calling processPlexDownload
-	// directly bypasses the watchdog's backoff gate.
+	// scheduler can look for another source, however often the daemon restarts.
 	for i := 0; i <= maxPlexRetries && movie.Status != "failed"; i++ {
-		_ = d.processPlexDownload(context.Background(), item)
+		endWait(t, db)
+		d = NewDownloaderWithEngine(testSvc(cfg, db), &FakeEngine{})
+		d.plexFetch.Retry.Sleep = func(time.Duration) {}
+		d.processDownload(context.Background(), item)
 		movie, _ = db.GetMovie(movieID)
 	}
 	if movie.Status != "failed" {
@@ -1265,40 +1273,6 @@ func TestPipeline_FailedDownloadCleansUpIncompleteDir(t *testing.T) {
 	}
 }
 
-// Stuck download detection: media items in "downloading" state for >2h
-// should be reset to "queued" when ResetStuckMedia runs.
-func TestPipeline_StuckDownloadReset(t *testing.T) {
-	db, err := database.Open(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
-	movieID, _ := db.AddMovie(30001, "tt3000100", "Stuck Movie", 2024, "", "")
-
-	// Set movie status to 'downloading' with download_started_at 3 hours ago.
-	db.Exec(`UPDATE movies SET status = 'downloading', download_started_at = datetime('now', '-3 hours') WHERE id = ?`, movieID)
-
-	n, err := db.ResetStuckMedia()
-	if err != nil {
-		t.Fatalf("ResetStuckMedia: %v", err)
-	}
-	if n == 0 {
-		t.Error("ResetStuckMedia should have reset at least 1 item")
-	}
-
-	movie, _ := db.GetMovie(movieID)
-	if movie.Status != "queued" {
-		t.Errorf("stuck movie.status = %q, want queued", movie.Status)
-	}
-	// Check download_error via raw SQL.
-	var errMsg sql.NullString
-	db.QueryRow(`SELECT download_error FROM movies WHERE id = ?`, movieID).Scan(&errMsg)
-	if !errMsg.Valid || !strings.Contains(errMsg.String, "stuck") {
-		t.Errorf("download_error = %v, should mention 'stuck'", errMsg)
-	}
-}
-
 // WithTx: verify rollback on error.
 func TestWithTx_RollbackOnError(t *testing.T) {
 	db, err := database.Open(":memory:")
@@ -1342,6 +1316,7 @@ func TestUpdateDownloadStatus_SetsStartedAt(t *testing.T) {
 	}
 
 	// Transition to "downloading" should set download_started_at.
+	enqueueItem(t, db, "movie", movieID, "http://x", "Started.Movie", 1, "usenet")
 	db.UpdateMediaDownloadStatus("movie", movieID, "downloading")
 	db.QueryRow(`SELECT download_started_at FROM movies WHERE id = ?`, movieID).Scan(&startedAt)
 	if !startedAt.Valid {
@@ -1402,6 +1377,7 @@ func TestResumePostProcessing(t *testing.T) {
 	// Enqueue the download, then set status to post_processing.
 	enqueueItem(t, db, "movie", movieID, "http://example.com/3.nzb",
 		"Resume.Movie.2024.WEBDL-1080p", 1024, "usenet")
+	db.UpdateMediaDownloadStatus("movie", movieID, "downloading")
 	db.UpdateMediaDownloadStatus("movie", movieID, "post_processing")
 
 	// Create download dir with a fake MKV file (as if NNTP download completed).
@@ -1420,8 +1396,8 @@ func TestResumePostProcessing(t *testing.T) {
 		NzbName:  database.NullStr("Resume.Movie.2024.WEBDL-1080p"),
 	}
 	d := NewDownloaderWithEngine(testSvc(cfg, db), &FakeEngine{})
-	if err := d.resumePostProcessing(context.Background(), item); err != nil {
-		t.Fatalf("resumePostProcessing: %v", err)
+	if err := d.postProcess(context.Background(), item); err != nil {
+		t.Fatalf("postProcess: %v", err)
 	}
 
 	// Movie should be marked downloaded.
@@ -1453,9 +1429,11 @@ func TestResumePostProcessingMissingDir(t *testing.T) {
 	// Enqueue the download, then set status to post_processing.
 	enqueueItem(t, db, "movie", movieID, "http://example.com/4.nzb",
 		"Missing.Dir.Movie.2024.WEBDL-1080p", 1024, "usenet")
+	db.UpdateMediaDownloadStatus("movie", movieID, "downloading")
 	db.UpdateMediaDownloadStatus("movie", movieID, "post_processing")
 
 	// Do NOT create the download dir -- simulate it being deleted.
+	os.MkdirAll(cfg.Paths.Incomplete, 0o755)
 	item := database.QueueItem{
 		MediaID:  movieID,
 		Category: "movie",
@@ -1465,7 +1443,7 @@ func TestResumePostProcessingMissingDir(t *testing.T) {
 		NzbName:  database.NullStr("Missing.Dir.Movie.2024.WEBDL-1080p"),
 	}
 	d := NewDownloaderWithEngine(testSvc(cfg, db), &FakeEngine{})
-	err = d.resumePostProcessing(context.Background(), item)
+	err = d.postProcess(context.Background(), item)
 	if err == nil {
 		t.Fatal("expected error for missing directory")
 	}
@@ -1482,71 +1460,6 @@ func TestResumePostProcessingMissingDir(t *testing.T) {
 	}
 }
 
-// Resume with file already imported to library should skip post-processing
-// and just mark complete.
-func TestResumeAlreadyImported(t *testing.T) {
-	cfg := testConfig(t)
-	db, err := database.Open(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
-	movieID, _ := db.AddMovie(40005, "tt4000500", "Already Imported", 2024, "", "")
-
-	// Enqueue the download, then set status to post_processing.
-	enqueueItem(t, db, "movie", movieID, "http://example.com/5.nzb",
-		"Already.Imported.2024.WEBDL-1080p", 1024, "usenet")
-	db.UpdateMediaDownloadStatus("movie", movieID, "post_processing")
-
-	// Create the download dir (required for resume to not fail early).
-	downloadDir := filepath.Join(cfg.Paths.Incomplete, fmt.Sprintf("movie-%d", movieID))
-	os.MkdirAll(downloadDir, 0o755)
-	os.WriteFile(filepath.Join(downloadDir, "dummy"), []byte("leftover"), 0o644)
-
-	// Pre-create the file at the expected library path (simulates crash after import but before completion).
-	expectedPath := filepath.Join(cfg.Library.Movies, "Already Imported (2024)", "Already.Imported.2024.WEBDL-1080p.mkv")
-	os.MkdirAll(filepath.Dir(expectedPath), 0o755)
-	data := make([]byte, 1024)
-	copy(data, mkvMagic)
-	os.WriteFile(expectedPath, data, 0o644)
-
-	item := database.QueueItem{
-		MediaID:  movieID,
-		Category: "movie",
-		Title:    "Already Imported (2024)",
-		Status:   "post_processing",
-		NzbURL:   database.NullStr("http://example.com/5.nzb"),
-		NzbName:  database.NullStr("Already.Imported.2024.WEBDL-1080p"),
-	}
-	d := NewDownloaderWithEngine(testSvc(cfg, db), &FakeEngine{})
-	if err := d.resumePostProcessing(context.Background(), item); err != nil {
-		t.Fatalf("resumePostProcessing: %v", err)
-	}
-
-	// Library file should still exist.
-	if !fileExists(expectedPath) {
-		t.Error("library file should still exist")
-	}
-
-	// Incomplete dir should be cleaned up.
-	if fileExists(downloadDir) {
-		t.Error("incomplete dir should be cleaned up")
-	}
-
-	// History should record completion.
-	history, _ := db.ListHistory(10)
-	var found bool
-	for _, h := range history {
-		if h.Event == "completed" && h.MediaID == movieID {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("no 'completed' history event for resume-already-imported")
-	}
-}
-
 // EnqueueDownload should not enqueue when an active download exists
 // (status is queued/downloading/post_processing).
 func TestHasActiveDownloadIncludesPostProcessing(t *testing.T) {
@@ -1559,8 +1472,7 @@ func TestHasActiveDownloadIncludesPostProcessing(t *testing.T) {
 	movieID, _ := db.AddMovie(40006, "tt4000600", "Active PP Movie", 2024, "", "")
 
 	// Enqueue a download.
-	ok, err := db.EnqueueDownload("movie", movieID, "http://example.com/6.nzb",
-		"Active.PP.Movie.2024.WEBDL-1080p", 1024, "usenet")
+	ok, err := db.EnqueueDownload(database.Grab{Category: "movie", MediaID: movieID, URL: "http://example.com/6.nzb", Release: "Active.PP.Movie.2024.WEBDL-1080p"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1569,8 +1481,7 @@ func TestHasActiveDownloadIncludesPostProcessing(t *testing.T) {
 	}
 
 	// Trying to enqueue again should return false (already queued).
-	ok, err = db.EnqueueDownload("movie", movieID, "http://example.com/dup.nzb",
-		"Dup", 1024, "usenet")
+	ok, err = db.EnqueueDownload(database.Grab{Category: "movie", MediaID: movieID, URL: "http://example.com/dup.nzb", Release: "Dup"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -153,6 +153,17 @@ CREATE TABLE IF NOT EXISTS blocklist (
     expires_at TIMESTAMP
 );
 
+-- Every status change, with the reason. Written by lifecycle.go only.
+CREATE TABLE IF NOT EXISTS transitions (
+    id INTEGER PRIMARY KEY,
+    media_type TEXT NOT NULL,
+    media_id INTEGER NOT NULL,
+    from_status TEXT NOT NULL,
+    to_status TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- One row per transfer attempt against a Plex friend server. This is the
 -- evidence a server's reputation is derived from: it is keyed by SOURCE, so a
 -- flaky friend shows up as a flaky friend instead of as an undownloadable
@@ -227,6 +238,15 @@ CREATE TABLE IF NOT EXISTS server_attempts (
 	}
 	if err := db.backfillBlocklistClasses(); err != nil {
 		return fmt.Errorf("backfill blocklist classes: %w", err)
+	}
+
+	// Waiting for a retry (idempotent).
+	for _, table := range []string{"movies", "episodes"} {
+		for _, col := range []string{"retry_at TEXT", "retry_count INTEGER NOT NULL DEFAULT 0"} {
+			if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col); err != nil && !isAlterDuplicate(err) {
+				return fmt.Errorf("add %s to %s: %w", col, table, err)
+			}
+		}
 	}
 
 	// Add poster_path column to movies and series (idempotent).
@@ -401,94 +421,6 @@ func tableFor(category string) string {
 	default:
 		panic(fmt.Sprintf("database: invalid table/category %q", category))
 	}
-}
-
-var allowedMediaTransitions = map[string]map[string]bool{
-	"wanted": {
-		"wanted":      true,
-		"queued":      true,
-		"downloading": true,
-		"downloaded":  true,
-		"failed":      true,
-		"shadow":      true, // covered by a shadow at add time — nothing to download
-	},
-	"queued": {
-		"queued":      true,
-		"downloading": true,
-		"downloaded":  true,
-		"failed":      true,
-		"wanted":      true,
-	},
-	"downloading": {
-		"downloading":     true,
-		"post_processing": true,
-		"downloaded":      true,
-		"failed":          true,
-		"queued":          true,
-	},
-	"post_processing": {
-		"post_processing": true,
-		"downloaded":      true,
-		"failed":          true,
-		"queued":          true,
-	},
-	"downloaded": {
-		"downloaded": true,
-		"wanted":     true,
-		"failed":     true,
-		"shadow":     true,
-	},
-	"shadow": {
-		"shadow":     true,
-		"wanted":     true,
-		"downloaded": true,
-		"failed":     true,
-	},
-	"failed": {
-		"failed": true,
-		"wanted": true,
-		"queued": true,
-	},
-}
-
-func isAllowedMediaTransition(from, to string) bool {
-	next, ok := allowedMediaTransitions[from]
-	if !ok {
-		return false
-	}
-	return next[to]
-}
-
-func (db *DB) ensureMediaTransition(table string, id int64, toStatus string) error {
-	if _, ok := allowedMediaTransitions[toStatus]; !ok {
-		return fmt.Errorf("invalid target status %q", toStatus)
-	}
-	var current string
-	if err := db.QueryRow(fmt.Sprintf(`SELECT status FROM %s WHERE id = ?`, tableFor(table)), id).Scan(&current); err != nil {
-		return err
-	}
-	if !isAllowedMediaTransition(current, toStatus) {
-		return fmt.Errorf("invalid status transition %s -> %s", current, toStatus)
-	}
-	return nil
-}
-
-// UpdateMediaStatus updates the status, quality, and file_path of a media item.
-// table must be "movies" or "episodes".
-func (db *DB) UpdateMediaStatus(table string, id int64, status, quality, filePath string) error {
-	if err := db.ensureMediaTransition(table, id, status); err != nil {
-		return err
-	}
-	_, err := db.Exec(
-		fmt.Sprintf(`UPDATE %s SET status = ?, quality = ?, file_path = ? WHERE id = ?`, tableFor(table)),
-		status, nullString(quality), nullString(filePath), id,
-	)
-	return err
-}
-
-// UpdateMovieStatus updates the status, quality, and file_path of a movie.
-func (db *DB) UpdateMovieStatus(id int64, status, quality, filePath string) error {
-	return db.UpdateMediaStatus("movies", id, status, quality, filePath)
 }
 
 // ---------------------------------------------------------------------------
@@ -830,11 +762,6 @@ func (db *DB) MaxSeason(seriesID int64) (int, error) {
 	return max, err
 }
 
-// UpdateEpisodeStatus updates the status, quality, and file_path of an episode.
-func (db *DB) UpdateEpisodeStatus(id int64, status, quality, filePath string) error {
-	return db.UpdateMediaStatus("episodes", id, status, quality, filePath)
-}
-
 // WithTx executes fn within a database transaction.
 // If fn returns an error, the transaction is rolled back.
 func (db *DB) WithTx(fn func(tx *sql.Tx) error) error {
@@ -1073,27 +1000,6 @@ func (db *DB) LastGrabSinceCompleted(mediaType string, mediaID int64) (string, e
 		return "", err
 	}
 	return ts.String, nil
-}
-
-// MarkGrabLimitReached marks a media item as failed because it was grabbed too
-// many times without completing. Unlike a normal failure, download_started_at
-// is left NULL so the scheduler's failed-reset logic will not resurrect it —
-// the item stays failed until the user explicitly retries (issue #3).
-func (db *DB) MarkGrabLimitReached(category string, mediaID int64, attempts int) error {
-	table := tableFor(category)
-	if err := db.ensureMediaTransition(table, mediaID, "failed"); err != nil {
-		return err
-	}
-	_, err := db.Exec(fmt.Sprintf(`
-		UPDATE %s SET
-			status = 'failed',
-			download_error = ?,
-			nzb_url = NULL, nzb_name = NULL,
-			download_progress = 0, download_size = NULL, download_bytes = 0,
-			download_source = NULL, download_started_at = NULL
-		WHERE id = ?`, table),
-		fmt.Sprintf("grab limit reached (%d grabs without completion)", attempts), mediaID)
-	return err
 }
 
 // ResetGrabCounter re-arms a media item's grab-attempt tracking by recording a
@@ -1336,6 +1242,12 @@ const activeBlockClause = `(expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP
 // than about the release — and a blocklist entry is the one decision that
 // cannot be walked back by waiting.
 func (db *DB) AddBlocklist(mediaType string, mediaID int64, releaseTitle, reason string, class failure.Class) error {
+	return db.WithTx(func(tx *sql.Tx) error {
+		return addBlocklist(tx, mediaType, mediaID, releaseTitle, reason, class)
+	})
+}
+
+func addBlocklist(tx *sql.Tx, mediaType string, mediaID int64, releaseTitle, reason string, class failure.Class) error {
 	if class.BlamesUs() {
 		// Nothing about the release may be concluded from our own fault, and
 		// parking it would only delay the retry that will work once the
@@ -1355,7 +1267,7 @@ func (db *DB) AddBlocklist(mediaType string, mediaID int64, releaseTitle, reason
 			Valid:  true,
 		}
 	}
-	_, err := db.Exec(
+	_, err := tx.Exec(
 		`INSERT INTO blocklist (media_type, media_id, release_title, reason, failure_class, expires_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		mediaType, mediaID, releaseTitle, reason, string(class), expiresAt,
@@ -1560,49 +1472,6 @@ func (db *DB) FindSeriesByTitle(title string) (*Series, error) {
 	return &s, nil
 }
 
-// ClaimOrphanMovie marks a wanted/failed movie as downloaded with the given file path and quality.
-// Returns true if a row was updated (i.e. a matching movie in claimable status was found).
-func (db *DB) ClaimOrphanMovie(title string, year int, filePath string, q string) (bool, error) {
-	var res sql.Result
-	var err error
-	if year > 0 {
-		res, err = db.Exec(`UPDATE movies SET status = 'downloaded', file_path = ?, quality = ?,
-			download_error = NULL, nzb_url = NULL, nzb_name = NULL, download_progress = 0,
-			download_size = NULL, download_bytes = 0, download_source = NULL, download_started_at = NULL
-			WHERE LOWER(title) = LOWER(?) AND year = ? AND status IN ('wanted', 'failed')`,
-			filePath, q, title, year)
-	} else {
-		res, err = db.Exec(`UPDATE movies SET status = 'downloaded', file_path = ?, quality = ?,
-			download_error = NULL, nzb_url = NULL, nzb_name = NULL, download_progress = 0,
-			download_size = NULL, download_bytes = 0, download_source = NULL, download_started_at = NULL
-			WHERE LOWER(title) = LOWER(?) AND status IN ('wanted', 'failed')`,
-			filePath, q, title)
-	}
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
-}
-
-// ClaimOrphanEpisode marks a wanted/failed episode as downloaded with the given file path and quality.
-// Matches by series title (case-insensitive), season, and episode number.
-// Returns true if a row was updated.
-func (db *DB) ClaimOrphanEpisode(seriesTitle string, season, episode int, filePath string, q string) (bool, error) {
-	res, err := db.Exec(`UPDATE episodes SET status = 'downloaded', file_path = ?, quality = ?,
-		download_error = NULL, nzb_url = NULL, nzb_name = NULL, download_progress = 0,
-		download_size = NULL, download_bytes = 0, download_source = NULL, download_started_at = NULL
-		WHERE series_id IN (SELECT id FROM series WHERE LOWER(title) = LOWER(?))
-		  AND season = ? AND episode = ?
-		  AND status IN ('wanted', 'failed')`,
-		filePath, q, seriesTitle, season, episode)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
-}
-
 // ---------------------------------------------------------------------------
 // Library queries
 // ---------------------------------------------------------------------------
@@ -1756,29 +1625,6 @@ func (db *DB) AllEpisodeFilePaths() (map[string]int64, error) {
 	return m, rows.Err()
 }
 
-// ResetEpisodeFile clears the file_path and quality for an episode, sets status
-// to 'wanted' and monitored to false. Used when deleting files from the library.
-func (db *DB) ResetEpisodeFile(id int64) error {
-	_, err := db.Exec(
-		`UPDATE episodes SET status = 'wanted', monitored = 0, file_path = NULL, quality = NULL WHERE id = ?`,
-		id,
-	)
-	return err
-}
-
-// ResetEpisodeToWanted resets an episode to wanted status, clearing file_path and quality
-// but keeping monitored unchanged. Used when deleting a single episode for re-download.
-func (db *DB) ResetEpisodeToWanted(id int64) error {
-	_, err := db.Exec(
-		`UPDATE episodes SET status = 'wanted', file_path = NULL, quality = NULL,
-		 nzb_url = NULL, nzb_name = NULL, download_progress = 0,
-		 download_size = NULL, download_bytes = 0, download_error = NULL,
-		 download_source = NULL, download_started_at = NULL
-		 WHERE id = ?`, id,
-	)
-	return err
-}
-
 // UnmonitoredDownloadedEpisodes returns episodes that are unmonitored but still
 // have downloaded files on disk (monitored=0, status='downloaded', file_path set).
 // Joins with series for title info.
@@ -1926,81 +1772,20 @@ func queueStatusPriority(status string) int {
 	}
 }
 
-// EnqueueDownload atomically sets a media item to 'queued' with download metadata.
-// Only updates if the current status is 'wanted' or 'failed', preventing duplicate
-// enqueues. Returns (true, nil) if enqueued, (false, nil) if already active.
-func (db *DB) EnqueueDownload(category string, mediaID int64, nzbURL, nzbName string, sizeBytes int64, source string) (bool, error) {
-	table := tableFor(category)
-	res, err := db.Exec(
-		fmt.Sprintf(`UPDATE %s SET status = 'queued', nzb_url = ?, nzb_name = ?, download_size = ?,
-			download_source = ?, download_progress = 0, download_bytes = 0, download_error = NULL,
-			download_started_at = NULL
-			WHERE id = ? AND status IN ('wanted', 'failed')`, table),
-		nzbURL, nzbName, sizeBytes, source, mediaID,
-	)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n > 0, nil
-}
-
-// PendingMedia returns all movies and episodes in queued/downloading/post_processing state.
+// PendingMedia returns all movies and episodes in queued/downloading/post_processing state,
+// including those waiting for a retry.
 // Results are ordered: post_processing first, then downloading, then queued.
 func (db *DB) PendingMedia() ([]QueueItem, error) {
-	rows, err := db.Query(`
-		SELECT m.id, m.tmdb_id, 0, 'movie' as category,
-		       m.title || ' (' || m.year || ')' as display_title,
-		       0, 0,
-		       m.status, m.nzb_url, m.nzb_name, m.download_progress,
-		       m.download_size, m.download_bytes, m.download_error,
-		       m.download_source, m.download_started_at, m.added_at
-		FROM movies m WHERE m.status IN ('queued','downloading','post_processing')
-		UNION ALL
-		SELECT e.id, s.tmdb_id, e.series_id, 'episode',
-		       s.title || ' S' || printf('%02d', e.season) || 'E' || printf('%02d', e.episode),
-		       e.season, e.episode,
-		       e.status, e.nzb_url, e.nzb_name, e.download_progress,
-		       e.download_size, e.download_bytes, e.download_error,
-		       e.download_source, e.download_started_at, CURRENT_TIMESTAMP
-		FROM episodes e JOIN series s ON s.id = e.series_id
-		WHERE e.status IN ('queued','downloading','post_processing')`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var items []QueueItem
-	for rows.Next() {
-		var qi QueueItem
-		if err := rows.Scan(&qi.MediaID, &qi.TmdbID, &qi.SeriesID, &qi.Category, &qi.Title,
-			&qi.Season, &qi.EpisodeNum,
-			&qi.Status, &qi.NzbURL, &qi.NzbName, &qi.Progress, &qi.SizeBytes,
-			&qi.DownloadedBytes, &qi.ErrorMsg, &qi.Source, &qi.StartedAt,
-			&qi.AddedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, qi)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// Sort: post_processing first, then downloading, then queued.
-	// Within same status tier, plex sources come before usenet (fast completions first).
-	sort.Slice(items, func(i, j int) bool {
+	items, err := db.queueItems(`status IN ('queued','downloading','post_processing')`)
+	// Within the same status, plex sources come before usenet (fast completions first).
+	sort.SliceStable(items, func(i, j int) bool {
 		pi, pj := queueStatusPriority(items[i].Status), queueStatusPriority(items[j].Status)
 		if pi != pj {
 			return pi < pj
 		}
-		if items[i].Source != items[j].Source {
-			return items[i].Source.Valid && items[i].Source.String == "plex"
-		}
-		return false
+		return items[i].Source.String == "plex" && items[j].Source.String != "plex"
 	})
-	return items, nil
+	return items, err
 }
 
 // QueueItems returns all media items in active or failed download states.
@@ -2008,23 +1793,54 @@ func (db *DB) QueueItems(limit int) ([]QueueItem, error) {
 	if limit <= 0 {
 		limit = 100
 	}
+	items, err := db.queueItems(`status IN ('queued','downloading','post_processing','failed')`)
+	sort.SliceStable(items, func(i, j int) bool {
+		return queueStatusPriority(items[i].Status) < queueStatusPriority(items[j].Status)
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items, err
+}
+
+// FailedMediaItems returns all failed media items.
+func (db *DB) FailedMediaItems() ([]QueueItem, error) {
+	return db.queueItems(`status = 'failed'`)
+}
+
+// QueueItem returns the current state of one item, whatever its status.
+func (db *DB) QueueItem(category string, id int64) (*QueueItem, error) {
+	items, err := db.queueItems(`category = ? AND id = ?`, category, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, sql.ErrNoRows
+	}
+	return &items[0], nil
+}
+
+func (db *DB) queueItems(where string, args ...any) ([]QueueItem, error) {
 	rows, err := db.Query(`
-		SELECT m.id, m.tmdb_id, 0, 'movie' as category,
-		       m.title || ' (' || m.year || ')' as display_title,
-		       0, 0,
-		       m.status, m.nzb_url, m.nzb_name, m.download_progress,
-		       m.download_size, m.download_bytes, m.download_error,
-		       m.download_source, m.download_started_at, m.added_at
-		FROM movies m WHERE m.status IN ('queued','downloading','post_processing','failed')
-		UNION ALL
-		SELECT e.id, s.tmdb_id, e.series_id, 'episode',
-		       s.title || ' S' || printf('%02d', e.season) || 'E' || printf('%02d', e.episode),
-		       e.season, e.episode,
-		       e.status, e.nzb_url, e.nzb_name, e.download_progress,
-		       e.download_size, e.download_bytes, e.download_error,
-		       e.download_source, e.download_started_at, CURRENT_TIMESTAMP
-		FROM episodes e JOIN series s ON s.id = e.series_id
-		WHERE e.status IN ('queued','downloading','post_processing','failed')`)
+		SELECT * FROM (
+			SELECT m.id AS id, m.tmdb_id, 0, 'movie' AS category,
+			       m.title || COALESCE(' (' || m.year || ')', ''),
+			       0, 0,
+			       m.status AS status, m.nzb_url, m.nzb_name, m.download_progress,
+			       m.download_size, m.download_bytes, m.download_error,
+			       m.download_source, m.download_started_at, m.added_at,
+			       m.retry_count, COALESCE(m.retry_at > datetime('now'), 0)
+			FROM movies m
+			UNION ALL
+			SELECT e.id, s.tmdb_id, e.series_id, 'episode',
+			       s.title || ' S' || printf('%02d', e.season) || 'E' || printf('%02d', e.episode),
+			       e.season, e.episode,
+			       e.status, e.nzb_url, e.nzb_name, e.download_progress,
+			       e.download_size, e.download_bytes, e.download_error,
+			       e.download_source, e.download_started_at, CURRENT_TIMESTAMP,
+			       e.retry_count, COALESCE(e.retry_at > datetime('now'), 0)
+			FROM episodes e JOIN series s ON s.id = e.series_id)
+		WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2037,44 +1853,21 @@ func (db *DB) QueueItems(limit int) ([]QueueItem, error) {
 			&qi.Season, &qi.EpisodeNum,
 			&qi.Status, &qi.NzbURL, &qi.NzbName, &qi.Progress, &qi.SizeBytes,
 			&qi.DownloadedBytes, &qi.ErrorMsg, &qi.Source, &qi.StartedAt,
-			&qi.AddedAt); err != nil {
+			&qi.AddedAt, &qi.RetryCount, &qi.Waiting); err != nil {
 			return nil, err
 		}
 		items = append(items, qi)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// Sort: post_processing first, then downloading, then queued, then failed.
-	sort.Slice(items, func(i, j int) bool {
-		return queueStatusPriority(items[i].Status) < queueStatusPriority(items[j].Status)
-	})
-	if len(items) > limit {
-		items = items[:limit]
-	}
-	return items, nil
+	return items, rows.Err()
 }
 
-// UpdateMediaDownloadStatus updates the download status of a media item.
-// Sets download_started_at when transitioning to "downloading".
-func (db *DB) UpdateMediaDownloadStatus(category string, id int64, status string) error {
-	table := tableFor(category)
-	if err := db.ensureMediaTransition(table, id, status); err != nil {
-		return err
-	}
-	if status == "downloading" {
-		_, err := db.Exec(fmt.Sprintf(`UPDATE %s SET status = ?, download_started_at = CURRENT_TIMESTAMP WHERE id = ?`, table), status, id)
-		return err
-	}
-	_, err := db.Exec(fmt.Sprintf(`UPDATE %s SET status = ? WHERE id = ?`, table), status, id)
-	return err
-}
-
-// UpdateMediaProgress updates download progress and downloaded byte count.
+// UpdateMediaProgress updates download progress and downloaded byte count of a
+// running item. A late update must not mark one that was cancelled.
 func (db *DB) UpdateMediaProgress(category string, id int64, progress float64, downloadedBytes int64) error {
 	table := tableFor(category)
 	_, err := db.Exec(
-		fmt.Sprintf(`UPDATE %s SET download_progress = ?, download_bytes = ? WHERE id = ?`, table),
+		fmt.Sprintf(`UPDATE %s SET download_progress = ?, download_bytes = ?
+			WHERE id = ? AND status IN ('downloading', 'post_processing')`, table),
 		progress, downloadedBytes, id,
 	)
 	return err
@@ -2085,115 +1878,11 @@ func (db *DB) UpdateMediaProgress(category string, id int64, progress float64, d
 func (db *DB) UpdateMediaPhaseLabel(category string, id int64, phase string) error {
 	table := tableFor(category)
 	_, err := db.Exec(
-		fmt.Sprintf(`UPDATE %s SET download_error = ? WHERE id = ?`, table),
+		fmt.Sprintf(`UPDATE %s SET download_error = ?
+			WHERE id = ? AND status IN ('downloading', 'post_processing')`, table),
 		phase, id,
 	)
 	return err
-}
-
-// SetMediaDownloadError marks a media item as failed with an error message.
-func (db *DB) SetMediaDownloadError(category string, id int64, errMsg string) error {
-	table := tableFor(category)
-	if err := db.ensureMediaTransition(table, id, "failed"); err != nil {
-		return err
-	}
-	_, err := db.Exec(
-		fmt.Sprintf(`UPDATE %s SET status = 'failed', download_error = ?,
-		download_started_at = COALESCE(download_started_at, CURRENT_TIMESTAMP)
-		WHERE id = ?`, table),
-		errMsg, id,
-	)
-	return err
-}
-
-// TouchDownload restarts an item's stuck timer. An item waiting to retry is not
-// stuck, and resetting it would download again what is already on disk.
-func (db *DB) TouchDownload(category string, mediaID int64) error {
-	table := "movies"
-	if category == "episode" {
-		table = "episodes"
-	}
-	_, err := db.Exec(fmt.Sprintf(`UPDATE %s SET download_started_at = datetime('now') WHERE id = ?`, table), mediaID)
-	return err
-}
-
-// ResetStuckMedia resets media items stuck in 'downloading' or 'post_processing' state for >2 hours.
-func (db *DB) ResetStuckMedia() (int64, error) {
-	var total int64
-	for _, table := range []string{"movies", "episodes"} {
-		res, err := db.Exec(fmt.Sprintf(`
-			UPDATE %s SET status = 'queued', download_error = 'reset: stuck in ' || status || ' state'
-			WHERE status IN ('downloading', 'post_processing')
-			  AND download_started_at IS NOT NULL
-			  AND download_started_at < datetime('now', '-2 hours')`, table))
-		if err != nil {
-			return total, err
-		}
-		n, _ := res.RowsAffected()
-		total += n
-	}
-	return total, nil
-}
-
-// ResetFailedMedia resets movies that have been 'failed' for longer than `after`
-// back to 'wanted'. Used by the movie search sweep to re-try with new indexer results.
-func (db *DB) ResetFailedMedia(after time.Duration) (int64, error) {
-	return db.resetFailedTable("movies", after)
-}
-
-// ResetFailedEpisodes resets episodes that have been 'failed' for longer than `after`
-// back to 'wanted'. Used by the episode search loop to re-try with new indexer results.
-func (db *DB) ResetFailedEpisodes(after time.Duration) (int64, error) {
-	return db.resetFailedTable("episodes", after)
-}
-
-func (db *DB) resetFailedTable(table string, after time.Duration) (int64, error) {
-	threshold := time.Now().Add(-after).UTC().Format("2006-01-02 15:04:05")
-	res, err := db.Exec(fmt.Sprintf(`
-		UPDATE %s SET status = 'wanted',
-		nzb_url = NULL, nzb_name = NULL, download_progress = 0,
-		download_size = NULL, download_bytes = 0, download_error = NULL,
-		download_source = NULL, download_started_at = NULL
-		WHERE status = 'failed'
-		  AND download_started_at IS NOT NULL
-		  AND download_started_at < ?`, table), threshold)
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	return n, nil
-}
-
-// ClearMediaQueue marks all queued/downloading/post_processing media as failed.
-func (db *DB) ClearMediaQueue() (int64, error) {
-	var total int64
-	for _, table := range []string{"movies", "episodes"} {
-		res, err := db.Exec(fmt.Sprintf(
-			`UPDATE %s SET status = 'failed', download_error = 'cleared by user' WHERE status IN ('queued', 'downloading', 'post_processing')`, table))
-		if err != nil {
-			return total, err
-		}
-		n, _ := res.RowsAffected()
-		total += n
-	}
-	return total, nil
-}
-
-// ClearUnmonitoredQueue resets unmonitored episodes that are queued/downloading/post_processing
-// back to wanted status, clearing their download fields.
-func (db *DB) ClearUnmonitoredQueue() (int64, error) {
-	res, err := db.Exec(`
-		UPDATE episodes SET
-			status = 'wanted',
-			nzb_url = NULL, nzb_name = NULL,
-			download_progress = 0, download_size = NULL, download_bytes = 0,
-			download_error = NULL, download_source = NULL, download_started_at = NULL
-		WHERE status IN ('queued', 'downloading', 'post_processing')
-		  AND monitored = 0`)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
 }
 
 // MediaQueueStats returns the number of queued and active (downloading + post_processing) items.
@@ -2208,29 +1897,6 @@ func (db *DB) MediaQueueStats() (queued, downloading int, err error) {
 			SELECT status FROM episodes WHERE status IN ('queued', 'downloading', 'post_processing')
 		)`).Scan(&queued, &downloading)
 	return
-}
-
-// EvictFromQueue removes an item from the queue.
-// Movies: deletes the movie row entirely.
-// Episodes: clears download fields, sets status='wanted', sets monitored=0.
-func (db *DB) EvictFromQueue(category string, mediaID int64) error {
-	switch category {
-	case "movie":
-		_, err := db.Exec(`DELETE FROM movies WHERE id = ?`, mediaID)
-		return err
-	case "episode":
-		_, err := db.Exec(`
-			UPDATE episodes SET
-				status = 'wanted',
-				monitored = 0,
-				nzb_url = NULL, nzb_name = NULL,
-				download_progress = 0, download_size = NULL, download_bytes = 0,
-				download_error = NULL, download_source = NULL, download_started_at = NULL
-			WHERE id = ?`, mediaID)
-		return err
-	default:
-		return fmt.Errorf("unknown category: %s", category)
-	}
 }
 
 // WantedItems returns a unified list of wanted movies and wanted episodes,
@@ -2310,91 +1976,6 @@ func (db *DB) FailedMediaCount24h() (int, error) {
 			SELECT id FROM episodes WHERE status = 'failed' AND download_started_at > datetime('now', '-24 hours')
 		)`).Scan(&count)
 	return count, err
-}
-
-// ResetMediaForRetry resets a single failed media item to 'wanted' and clears download fields.
-func (db *DB) ResetMediaForRetry(category string, mediaID int64) error {
-	table := tableFor(category)
-	_, err := db.Exec(fmt.Sprintf(`UPDATE %s SET status = 'wanted',
-		nzb_url = NULL, nzb_name = NULL, download_progress = 0,
-		download_size = NULL, download_bytes = 0, download_error = NULL,
-		download_source = NULL, download_started_at = NULL
-		WHERE id = ? AND status = 'failed'`, table), mediaID)
-	return err
-}
-
-// ClearMediaDownloadFields resets all download-related columns on a media item
-// without changing its status. Used after completing a download.
-func (db *DB) ClearMediaDownloadFields(category string, mediaID int64) error {
-	table := tableFor(category)
-	_, err := db.Exec(fmt.Sprintf(`UPDATE %s SET
-		nzb_url = NULL, nzb_name = NULL, download_progress = 0,
-		download_size = NULL, download_bytes = 0, download_error = NULL,
-		download_source = NULL, download_started_at = NULL
-		WHERE id = ?`, table), mediaID)
-	return err
-}
-
-// CompleteDownloadTx atomically clears download fields and records a history event
-// in a single transaction. Prevents inconsistent state on crash.
-func (db *DB) CompleteDownloadTx(category string, mediaID int64, title, nzbName, quality string) error {
-	return db.WithTx(func(tx *sql.Tx) error {
-		table := tableFor(category)
-		if _, err := tx.Exec(fmt.Sprintf(`UPDATE %s SET
-			status = 'downloaded',
-			nzb_url = NULL, nzb_name = NULL, download_progress = 0,
-			download_size = NULL, download_bytes = 0, download_error = NULL,
-			download_source = NULL, download_started_at = NULL
-			WHERE id = ?`, table), mediaID); err != nil {
-			return fmt.Errorf("clear download fields: %w", err)
-		}
-		if _, err := tx.Exec(
-			`INSERT INTO history (media_type, media_id, title, event, source, quality) VALUES (?, ?, ?, ?, ?, ?)`,
-			category, mediaID, title, "completed", nullString(nzbName), nullString(quality),
-		); err != nil {
-			return fmt.Errorf("add history: %w", err)
-		}
-		return nil
-	})
-}
-
-// FailedMediaItems returns category + media_id pairs for all failed media items.
-func (db *DB) FailedMediaItems() ([]QueueItem, error) {
-	rows, err := db.Query(`
-		SELECT m.id, m.tmdb_id, 0, 'movie' as category,
-		       m.title || ' (' || m.year || ')' as display_title,
-		       0, 0,
-		       m.status, m.nzb_url, m.nzb_name, m.download_progress,
-		       m.download_size, m.download_bytes, m.download_error,
-		       m.download_source, m.download_started_at, m.added_at
-		FROM movies m WHERE m.status = 'failed'
-		UNION ALL
-		SELECT e.id, s.tmdb_id, e.series_id, 'episode',
-		       s.title || ' S' || printf('%02d', e.season) || 'E' || printf('%02d', e.episode),
-		       e.season, e.episode,
-		       e.status, e.nzb_url, e.nzb_name, e.download_progress,
-		       e.download_size, e.download_bytes, e.download_error,
-		       e.download_source, e.download_started_at, CURRENT_TIMESTAMP
-		FROM episodes e JOIN series s ON s.id = e.series_id
-		WHERE e.status = 'failed'`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var items []QueueItem
-	for rows.Next() {
-		var qi QueueItem
-		if err := rows.Scan(&qi.MediaID, &qi.TmdbID, &qi.SeriesID, &qi.Category, &qi.Title,
-			&qi.Season, &qi.EpisodeNum,
-			&qi.Status, &qi.NzbURL, &qi.NzbName, &qi.Progress, &qi.SizeBytes,
-			&qi.DownloadedBytes, &qi.ErrorMsg, &qi.Source, &qi.StartedAt,
-			&qi.AddedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, qi)
-	}
-	return items, rows.Err()
 }
 
 // ---------------------------------------------------------------------------

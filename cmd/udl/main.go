@@ -226,6 +226,13 @@ var queueCmd = &cobra.Command{
 	RunE:  runQueue,
 }
 
+var queueLogCmd = &cobra.Command{
+	Use:   "log [title]",
+	Short: "Show recent status changes and why they happened",
+	Args:  cobra.MaximumNArgs(1),
+	RunE:  runQueueLog,
+}
+
 var queuePauseCmd = &cobra.Command{
 	Use:   "pause",
 	Short: "Pause all downloads",
@@ -748,7 +755,8 @@ func init() {
 	searchTriggerCmd.Flags().IntP("episode", "e", 0, "Episode number (used with --tmdb)")
 	movieReconcileCmd.Flags().Bool("execute", false, "Actually apply status changes (default is dry-run)")
 	movieCmd.AddCommand(movieAddCmd, movieListCmd, movieSearchCmd, movieReleasesCmd, movieGrabCmd, movieRemoveCmd, movieDeleteCmd, movieInfoCmd, movieReconcileCmd, movieOwnCmd)
-	queueCmd.AddCommand(queuePauseCmd, queueResumeCmd, queueClearCmd, queueRetryCmd, queueEvictCmd)
+	queueLogCmd.Flags().IntP("limit", "n", 30, "How many changes to show")
+	queueCmd.AddCommand(queueLogCmd, queuePauseCmd, queueResumeCmd, queueClearCmd, queueRetryCmd, queueEvictCmd)
 	plexCheckCmd.Flags().IntP("season", "s", 0, "Filter TV results to a specific season")
 	plexCheckCmd.Flags().IntP("episode", "e", 0, "Filter TV results to a specific episode")
 	plexCleanupCmd.Flags().Int("days", 90, "Minimum days since added to consider for cleanup")
@@ -1322,6 +1330,33 @@ func runQueue(cmd *cobra.Command, args []string) error {
 			}
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", id, d.Title, d.Status, progressStr, size, errMsg)
+	}
+	return w.Flush()
+}
+
+func runQueueLog(cmd *cobra.Command, args []string) error {
+	client, err := daemon.Dial()
+	if err != nil {
+		return fmt.Errorf("cannot connect to daemon: %w", err)
+	}
+	defer client.Close()
+
+	limit, _ := cmd.Flags().GetInt("limit")
+	rpcArgs := &daemon.StatusLogArgs{Limit: limit}
+	if len(args) == 1 {
+		rpcArgs.Title = args[0]
+	}
+	var reply daemon.StatusLogReply
+	if err := client.Call("Service.StatusLog", rpcArgs, &reply); err != nil {
+		return err
+	}
+	if len(reply.Entries) == 0 {
+		fmt.Println("no status changes recorded")
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	for _, e := range reply.Entries {
+		fmt.Fprintf(w, "%s\t%s\t%s -> %s\t%s\n", e.At, e.Title, e.From, e.To, e.Reason)
 	}
 	return w.Flush()
 }

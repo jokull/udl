@@ -759,54 +759,31 @@ func (s *Service) walkLibrary(root, mediaType string, tracked map[string]library
 	})
 }
 
-// checkMissingFiles queries the DB for all "downloaded" entries and verifies
-// their file_path exists on disk. Missing files are reported and optionally
-// reset to "wanted" status.
+// checkMissingFiles reports "downloaded" entries whose file is gone, and
+// optionally resets them to "wanted". A library that is offline is skipped.
 func (s *Service) checkMissingFiles(args *LibraryCleanupArgs, reply *LibraryCleanupReply) {
-	// Check movies.
-	movies, err := s.db.DownloadedMovies()
+	broken, offline, err := s.brokenFiles()
 	if err != nil {
-		s.log.Error("cleanup: query downloaded movies", "error", err)
-	} else {
-		for _, m := range movies {
-			if !m.FilePath.Valid || m.FilePath.String == "" {
-				continue
-			}
-			if _, err := os.Stat(m.FilePath.String); os.IsNotExist(err) {
-				reply.Findings = append(reply.Findings, CleanupFinding{
-					FilePath:  m.FilePath.String,
-					Finding:   "missing",
-					MediaType: "movie",
-					Title:     fmt.Sprintf("%s (%d)", m.Title, m.Year),
-				})
-				reply.Missing++
-				if args.Execute {
-					s.db.UpdateMovieStatus(m.ID, "wanted", "", "")
-				}
-			}
-		}
+		s.log.Error("cleanup: check files", "error", err)
+		return
 	}
-
-	// Check episodes.
-	episodes, err := s.db.DownloadedEpisodes()
-	if err != nil {
-		s.log.Error("cleanup: query downloaded episodes", "error", err)
-	} else {
-		for _, ep := range episodes {
-			if !ep.FilePath.Valid || ep.FilePath.String == "" {
-				continue
-			}
-			if _, err := os.Stat(ep.FilePath.String); os.IsNotExist(err) {
-				reply.Findings = append(reply.Findings, CleanupFinding{
-					FilePath:  ep.FilePath.String,
-					Finding:   "missing",
-					MediaType: "episode",
-					Title:     fmt.Sprintf("%s S%02dE%02d", ep.SeriesTitle, ep.Season, ep.Episode),
-				})
-				reply.Missing++
-				if args.Execute {
-					s.db.UpdateEpisodeStatus(ep.ID, "wanted", "", "")
-				}
+	for _, root := range offline {
+		s.log.Warn("cleanup: library is empty or not mounted, missing files not checked", "path", root)
+	}
+	for _, b := range broken {
+		if !b.Missing {
+			continue
+		}
+		reply.Findings = append(reply.Findings, CleanupFinding{
+			FilePath:  b.Path,
+			Finding:   "missing",
+			MediaType: b.Category,
+			Title:     b.Title,
+		})
+		reply.Missing++
+		if args.Execute {
+			if err := s.db.UpdateMediaStatus(b.Category, b.ID, "wanted", "", ""); err != nil {
+				s.log.Error("cleanup: reset missing file", "title", b.Title, "error", err)
 			}
 		}
 	}

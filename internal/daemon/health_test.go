@@ -168,9 +168,7 @@ func TestHealthCheck_StuckDownloads(t *testing.T) {
 
 	// Create a stuck download on the movies table.
 	movieID, _ := db.AddMovie(99001, "tt9900100", "Stuck Movie", 2024, "", "")
-	db.UpdateMediaDownloadStatus("movie", movieID, "downloading")
-	// Backdate the download_started_at to 3 hours ago.
-	db.Exec(`UPDATE movies SET download_started_at = datetime('now', '-3 hours') WHERE id = ?`, movieID)
+	db.Exec(`UPDATE movies SET status = 'downloading', download_started_at = datetime('now', '-8 hours') WHERE id = ?`, movieID)
 
 	checks = dl.HealthChecks()
 	found := false
@@ -205,7 +203,6 @@ func TestDBHealthStats(t *testing.T) {
 
 	// Add a recent failure via the movies table.
 	movieID1, _ := db.AddMovie(10001, "tt1000100", "Fail Movie", 2024, "", "")
-	db.UpdateMediaDownloadStatus("movie", movieID1, "downloading")
 	db.SetMediaDownloadError("movie", movieID1, "test failure")
 
 	count, err = db.FailedMediaCount24h()
@@ -214,28 +211,6 @@ func TestDBHealthStats(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("failed count %d, want 1", count)
-	}
-
-	// ResetStuckMedia — initially 0.
-	stuck, err := db.ResetStuckMedia()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stuck != 0 {
-		t.Errorf("initial stuck reset count %d, want 0", stuck)
-	}
-
-	// Add a stuck download (downloading for >2h).
-	movieID2, _ := db.AddMovie(10002, "tt1000200", "Stuck Movie", 2024, "", "")
-	db.UpdateMediaDownloadStatus("movie", movieID2, "downloading")
-	db.Exec(`UPDATE movies SET download_started_at = datetime('now', '-3 hours') WHERE id = ?`, movieID2)
-
-	stuck, err = db.ResetStuckMedia()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stuck != 1 {
-		t.Errorf("stuck reset count %d, want 1", stuck)
 	}
 
 	// BlocklistCount.

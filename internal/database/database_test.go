@@ -497,7 +497,7 @@ func TestDownloadedEpisodesFields(t *testing.T) {
 	ep1, _ := db.FindEpisode(sid, 1, 1)
 	ep2, _ := db.FindEpisode(sid, 1, 2)
 	db.UpdateEpisodeStatus(ep1.ID, "downloaded", "WEBDL-1080p", "/tv/test/s01e01.mkv")
-	if _, err := db.EnqueueDownload("episode", ep2.ID, "url", "plex:friends", 500, "plex"); err != nil {
+	if _, err := db.EnqueueDownload(Grab{Category: "episode", MediaID: ep2.ID, URL: "url", Release: "plex:friends", Size: 500, Source: "plex"}); err != nil {
 		t.Fatal(err)
 	}
 	db.UpdateEpisodeStatus(ep2.ID, "downloaded", "WEBDL-1080p", "/tv/test/s01e02.mkv")
