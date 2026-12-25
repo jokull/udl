@@ -3394,10 +3394,11 @@ func (svc *Service) backfillPosters() {
 	}
 }
 
-// serve runs the RPC server on the given listener. Used by tests to skip
-// the scheduler and downloader.
-func serve(ln net.Listener, cfg *config.Config, db *database.DB, tc *tmdb.Client, log *slog.Logger) error {
+// ServeCommands answers commands on the given listener, without the scheduler and
+// without a running downloader. Tests use it.
+func ServeCommands(ln net.Listener, cfg *config.Config, db *database.DB, tc *tmdb.Client, log *slog.Logger) error {
 	svc := &Service{cfg: cfg, db: db, tmdb: tc, log: log}
+	svc.dl = NewDownloader(svc, log)
 	server := rpc.NewServer()
 	if err := server.Register(svc); err != nil {
 		ln.Close()

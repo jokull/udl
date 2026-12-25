@@ -1,0 +1,709 @@
+$ udl movie list
+TMDB ID  TITLE    YEAR  LANG  STATUS      QUALITY      ADDED       FILE
+101      Wanted   2001  en    wanted                   <time>  
+102      Have     2002  is    downloaded  WEBDL-1080p  <time>  Have (2002) [WEBDL-1080p].mkv
+103      No Imdb  2003        wanted                   <time>  
+104      Queued   2004  en    queued                   <time>  
+105      Failed   2005  en    failed                   <time>  
+
+$ udl movie info 101
+tmdb:101  Wanted (2001)
+status:      wanted
+imdb:        tt0000101   can-search: yes
+added:       <time>
+
+$ udl movie info Queued
+tmdb:104  Queued (2004)
+status:      queued
+imdb:        tt0000104   can-search: yes
+added:       <time>
+
+download:
+  nzb:       Queued.2004.1080p.WEB-DL-GRP
+  size:      5.0 GB
+  progress:  0%
+  source:    idx
+
+history:
+EVENT    QUALITY      SOURCE                        TIME
+grabbed  WEBDL-1080p  Queued.2004.1080p.WEB-DL-GRP  <time>
+
+$ udl movie info 999
+Error: MovieInfo: sql: no rows in result set
+[exit 1]
+
+$ udl movie releases 101
+Error: SearchMovie: no indexers configured
+[exit 1]
+
+$ udl movie releases Nowhere
+Error: SearchMovie: no indexers configured
+[exit 1]
+
+$ udl movie grab 101 1
+Error: GrabMovieRelease: no indexers configured
+[exit 1]
+
+$ udl movie grab 101 x
+Error: second argument must be a release number (use 'udl movie releases' to find it)
+[exit 1]
+
+$ udl movie add abc
+Error: TMDB ID must be a number (use 'udl movie search' to find it)
+[exit 1]
+
+$ udl movie own abc
+Error: TMDB ID must be a number (use 'udl movie search' to find it)
+[exit 1]
+
+$ udl movie delete Have
+would delete: Have (2002)
+  file: $HOME/movies/Have (2002)/Have (2002) [WEBDL-1080p].mkv (3 MB)
+  (dry-run: use --execute to delete)
+
+$ udl movie delete 102 --execute
+deleted: Have (2002)
+  file: $HOME/movies/Have (2002)/Have (2002) [WEBDL-1080p].mkv (3 MB)
+
+$ udl movie list
+TMDB ID  TITLE    YEAR  LANG  STATUS  QUALITY  ADDED       FILE
+101      Wanted   2001  en    wanted           <time>  
+102      Have     2002  is    wanted           <time>  
+103      No Imdb  2003        wanted           <time>  
+104      Queued   2004  en    queued           <time>  
+105      Failed   2005  en    failed           <time>  
+
+$ udl movie delete 101
+Error: MovieDelete: "Wanted" has no downloaded file (status: wanted)
+[exit 1]
+
+$ udl movie delete 102 --execute --search
+deleted: Have (2002)
+  file: $HOME/movies/Have (2002)/Have (2002) [WEBDL-1080p].mkv (3 MB)
+  re-search triggered
+
+$ udl movie list
+TMDB ID  TITLE    YEAR  LANG  STATUS  QUALITY  ADDED       FILE
+101      Wanted   2001  en    wanted           <time>  
+102      Have     2002  is    wanted           <time>  
+103      No Imdb  2003        wanted           <time>  
+104      Queued   2004  en    queued           <time>  
+105      Failed   2005  en    failed           <time>  
+
+$ udl blocklist
+ID  MEDIA      RELEASE                       CLASS    UNTIL      REASON            TIME
+1   movie:105  Failed.2005.1080p.WEB-DL-GRP  content  permanent  missing articles  <time>
+1 active block(s)
+
+$ udl movie remove 102 --keep-files
+removed: Have (2002) [tmdb=102]
+
+$ udl movie remove Wanted Film
+Error: accepts 1 arg(s), received 2
+[exit 1]
+
+$ udl movie remove Wanted
+removed: Wanted (2001) [tmdb=101]
+
+$ udl movie list
+TMDB ID  TITLE    YEAR  LANG  STATUS  QUALITY  ADDED       FILE
+103      No Imdb  2003        wanted           <time>  
+104      Queued   2004  en    queued           <time>  
+105      Failed   2005  en    failed           <time>  
+
+$ udl movie
+Manage movies
+
+
+$ udl movie add
+Error: accepts 1 arg(s), received 0
+[exit 1]
+
+$ udl movie info
+Error: accepts 1 arg(s), received 0
+[exit 1]
+
+$ udl tv list
+TMDB ID  TITLE  YEAR  LANG  STATUS     EPS  WANTED  HAVE
+201      Show   2010  en    monitored  4    1       2
+
+$ udl tv info 201
+tmdb:201   Show (2010)
+tvdb:301   can-search: yes
+status:      monitored
+added:       <time>
+profile:     1080p (config)
+
+episodes: total=4  wanted=1  downloaded=2
+
+SEASON  MON  TOTAL  WANTED  HAVE
+S00     --   1      0       1
+S01     [x]  2      0       1
+S02     [x]  1      1       0
+
+active downloads: active
+ID                  TITLE        STATUS  PROGRESS  ERROR
+episode:201:S01E02  Show S01E02  queued  0%        
+
+history (last 5):
+EVENT      SOURCE                        TIME
+completed  Show.S00E01.1080p.WEB-DL-GRP  <time>
+grabbed    Show.S00E01.1080p.WEB-DL-GRP  <time>
+completed  Show.S01E01.1080p.WEB-DL-GRP  <time>
+grabbed    Show.S01E01.1080p.WEB-DL-GRP  <time>
+grabbed    Show.S01E02.1080p.WEB-DL-GRP  <time>
+
+$ udl tv info Nothing
+Error: SeriesInfo: no series matching "Nothing"
+[exit 1]
+
+$ udl tv episodes 201
+Show (2010)
+
+S/E     TITLE    AIR DATE    MON  STATUS      QUALITY      FILE                                       LAST SEARCHED
+S00E01  Special  <time>  --   downloaded  WEBDL-1080p  Show - S00E01 - Special [WEBDL-1080p].mkv  -
+S01E01  Pilot    <time>  [x]  downloaded  WEBDL-1080p  Show - S01E01 - Pilot [WEBDL-1080p].mkv    -
+S01E02  Second   <time>  [x]  queued                   Show.S01E02.1080p.WEB-DL-GRP               -
+S02E01  Return   <time>  [x]  wanted                                                              -
+
+$ udl tv episodes Show -s 1
+Show (2010)
+
+S/E     TITLE   AIR DATE    MON  STATUS      QUALITY      FILE                                     LAST SEARCHED
+S01E01  Pilot   <time>  [x]  downloaded  WEBDL-1080p  Show - S01E01 - Pilot [WEBDL-1080p].mkv  -
+S01E02  Second  <time>  [x]  queued                   Show.S01E02.1080p.WEB-DL-GRP             -
+
+$ udl tv episodes Show --season 0
+Show (2010)
+
+S/E     TITLE    AIR DATE    MON  STATUS      QUALITY      FILE                                       LAST SEARCHED
+S00E01  Special  <time>  --   downloaded  WEBDL-1080p  Show - S00E01 - Special [WEBDL-1080p].mkv  -
+
+$ udl tv episodes 201 -s 9
+no episodes
+
+$ udl tv releases 201
+Error: required flag(s) "episode", "season" not set
+[exit 1]
+
+$ udl tv releases 201 -s 1 -e 1
+Error: SearchEpisode: no indexers configured
+[exit 1]
+
+$ udl tv grab 201 1 -s 1 -e 1
+Error: GrabEpisodeRelease: no indexers configured
+[exit 1]
+
+$ udl tv grab 201 x -s 1 -e 1
+Error: second argument must be a release number (use 'udl tv releases' to find it)
+[exit 1]
+
+$ udl tv monitor 201
+Show (2010)
+
+SEASON  MONITORED  WANTED  COMPLETED  TOTAL
+S00     --         0       1          1
+S01     [x]        0       1          2
+S02     [x]        1       0          1
+
+$ udl tv monitor 201 -s 1 --off
+Show (2010)
+
+SEASON  MONITORED  WANTED  COMPLETED  TOTAL
+S00     --         0       1          1
+S01     --         0       1          2
+S02     [x]        1       0          1
+
+2 episodes updated
+
+$ udl tv monitor 201 -s 0
+Show (2010)
+
+SEASON  MONITORED  WANTED  COMPLETED  TOTAL
+S00     [x]        0       1          1
+S01     --         0       1          2
+S02     [x]        1       0          1
+
+1 episodes updated
+
+$ udl tv monitor 201 --latest
+Show (2010)
+
+SEASON  MONITORED  WANTED  COMPLETED  TOTAL
+S00     --         0       1          1
+S01     --         0       1          2
+S02     [x]        1       0          1
+
+1 episodes updated
+
+$ udl tv monitor 201 --all
+Show (2010)
+
+SEASON  MONITORED  WANTED  COMPLETED  TOTAL
+S00     [x]        0       1          1
+S01     [x]        0       1          2
+S02     [x]        1       0          1
+
+4 episodes updated
+
+$ udl tv monitor Show --none
+Show (2010)
+
+SEASON  MONITORED  WANTED  COMPLETED  TOTAL
+S00     --         0       1          1
+S01     --         0       1          2
+S02     --         0       0          1
+
+4 episodes updated
+
+$ udl tv profile 201
+Show (2010)
+profile:     1080p (config)
+
+$ udl tv profile 201 4k
+Show (2010)
+profile:     1080p (config)
+  series     4k
+
+$ udl tv profile Show 720p -s 1 -e 2
+Show (2010)
+profile:     1080p (config)
+  series     4k
+  S01E02     720p
+
+$ udl tv profile 201 default
+Show (2010)
+profile:     1080p (config)
+  S01E02     720p
+
+$ udl tv profile 201 bogus
+Error: SeriesProfile: unknown quality profile "bogus" (available: 720p, 1080p, 4k, 4k-only, remux)
+[exit 1]
+
+$ udl tv profile 201 -s 1
+Error: --season and --episode need a profile to set (or "default")
+[exit 1]
+
+$ udl tv profile 201 4k -e 1
+Error: SeriesProfile: an episode needs a season
+[exit 1]
+
+$ udl tv delete 201
+ACTION  EPISODE              SIZE  PATH
+delete  Show S00E01 Special  3 MB  $HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv
+delete  Show S01E01 Pilot    3 MB  $HOME/tv/Show (2010)/Season 01/Show - S01E01 - Pilot [WEBDL-1080p].mkv
+
+2 files, 6 MB total (dry-run: use --execute to delete)
+
+$ udl tv delete 201 -s 0
+ACTION  EPISODE              SIZE  PATH
+delete  Show S00E01 Special  3 MB  $HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv
+
+1 files, 3 MB total (dry-run: use --execute to delete)
+
+$ udl tv delete 201 -s 0 --execute
+ACTION   EPISODE              SIZE  PATH
+deleted  Show S00E01 Special  3 MB  $HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv
+
+1 files deleted, 3 MB reclaimed
+
+$ udl tv episodes 201
+Show (2010)
+
+S/E     TITLE    AIR DATE    MON  STATUS      QUALITY      FILE                                     LAST SEARCHED
+S00E01  Special  <time>  --   wanted                                                            -
+S01E01  Pilot    <time>  [x]  downloaded  WEBDL-1080p  Show - S01E01 - Pilot [WEBDL-1080p].mkv  -
+S01E02  Second   <time>  [x]  queued                   Show.S01E02.1080p.WEB-DL-GRP             -
+S02E01  Return   <time>  [x]  wanted                                                            -
+
+$ udl tv delete 201 -e 1
+Error: --episode requires --season
+[exit 1]
+
+$ udl tv delete 201 -s 1 -e 1 --execute --search
+ACTION   EPISODE            SIZE  PATH
+deleted  Show S01E01 Pilot  3 MB  $HOME/tv/Show (2010)/Season 01/Show - S01E01 - Pilot [WEBDL-1080p].mkv
+
+1 files deleted, 3 MB reclaimed
+re-search triggered
+
+$ udl tv episodes 201
+Show (2010)
+
+S/E     TITLE    AIR DATE    MON  STATUS      QUALITY      FILE                                       LAST SEARCHED
+S00E01  Special  <time>  --   downloaded  WEBDL-1080p  Show - S00E01 - Special [WEBDL-1080p].mkv  -
+S01E01  Pilot    <time>  [x]  wanted                                                              -
+S01E02  Second   <time>  [x]  queued                   Show.S01E02.1080p.WEB-DL-GRP               -
+S02E01  Return   <time>  [x]  wanted                                                              -
+
+$ udl tv remove 201
+removed: Show (2010) [tmdb=201] (and all episodes)
+
+$ udl tv list
+no series
+
+$ udl tv refresh
+refreshing series from TMDB...
+Error: RefreshSeries: TMDB client not configured
+[exit 1]
+
+$ udl queue
+ID                  TITLE          STATUS  PROGRESS  SIZE    ERROR
+movie:104           Queued (2004)  queued  0%        5.0 GB  
+episode:201:S01E02  Show S01E02    queued  0%        5.0 GB  
+movie:105           Failed (2005)  failed  0%        5.0 GB  missing articles
+
+$ udl queue pause
+downloads paused
+
+$ udl queue resume
+downloads resumed
+
+$ udl queue log -n 3
+<time>  Show S01E02  wanted -> queued                grabbed Show.S01E02.1080p.WEB-DL-GRP
+<time>  Show S01E01  post_processing -> downloaded   imported Show.S01E01.1080p.WEB-DL-GRP
+<time>  Show S01E01  downloading -> post_processing  pipeline
+
+$ udl queue log Queued
+<time>  Queued  wanted -> queued  grabbed Queued.2004.1080p.WEB-DL-GRP
+
+$ udl queue evict movie:104
+evicted "Queued" from queue
+
+$ udl queue
+ID                  TITLE          STATUS  PROGRESS  SIZE    ERROR
+episode:201:S01E02  Show S01E02    queued  0%        5.0 GB  
+movie:105           Failed (2005)  failed  0%        5.0 GB  missing articles
+
+$ udl queue evict movie
+Error: invalid format "movie" — use movie:TMDB_ID or episode:TMDB_ID:S01E02
+[exit 1]
+
+$ udl queue evict show:1
+Error: invalid category "show" — use movie or episode
+[exit 1]
+
+$ udl queue evict movie:x
+Error: invalid TMDB ID "x": strconv.Atoi: parsing "x": invalid syntax
+[exit 1]
+
+$ udl queue evict episode:201
+Error: invalid episode format "episode:201" — use episode:TMDB_ID:S01E02
+[exit 1]
+
+$ udl queue evict episode:201:x
+Error: invalid episode identifier "x" — expected S01E02 format
+[exit 1]
+
+$ udl queue evict episode:201:S01E02
+evicted "Show S01E02" from queue
+
+$ udl queue retry
+retried 1 download(s)
+
+$ udl queue retry movie:105
+retried 1 download(s)
+
+$ udl queue retry episode:201:S01E02
+retried 1 download(s)
+
+$ udl queue retry nope
+Error: invalid format "nope" — use movie:TMDB_ID or episode:TMDB_ID:S01E02
+[exit 1]
+
+$ udl queue clear --unmonitored
+cleared 0 unmonitored downloads
+
+$ udl queue clear
+cleared 2 downloads
+
+$ udl queue
+ID                  TITLE          STATUS  PROGRESS  SIZE    ERROR
+movie:104           Queued (2004)  failed  0%        5.0 GB  cleared by user
+movie:105           Failed (2005)  failed  0%        5.0 GB  missing articles
+episode:201:S01E02  Show S01E02    failed  0%        5.0 GB  cleared by user
+
+$ udl history
+ID                  TITLE                         EVENT      QUALITY      SOURCE                        TIME
+movie:102           Have.2002.1080p.WEB-DL-GRP    grabbed    WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
+movie:102           Have (2002)                   completed  WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
+movie:104           Queued.2004.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Queued.2004.1080p.WEB-DL-GRP  <time>
+movie:105           Failed.2005.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Failed.2005.1080p.WEB-DL-GRP  <time>
+movie:105           Failed (2005)                 failed                  Failed.2005.1080p.WEB-DL-GRP  <time>
+episode:201:S00E01  Show.S00E01.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S00E01.1080p.WEB-DL-GRP  <time>
+episode:201:S00E01  Show S00E01                   completed  WEBDL-1080p  Show.S00E01.1080p.WEB-DL-GRP  <time>
+episode:201:S01E01  Show.S01E01.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
+episode:201:S01E01  Show S01E01                   completed  WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
+episode:201:S01E02  Show.S01E02.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S01E02.1080p.WEB-DL-GRP  <time>
+
+$ udl history --type movie
+ID         TITLE                         EVENT      QUALITY      SOURCE                        TIME
+movie:102  Have (2002)                   completed  WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
+movie:102  Have.2002.1080p.WEB-DL-GRP    grabbed    WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP    <time>
+movie:104  Queued.2004.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Queued.2004.1080p.WEB-DL-GRP  <time>
+movie:105  Failed (2005)                 failed                  Failed.2005.1080p.WEB-DL-GRP  <time>
+movie:105  Failed.2005.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Failed.2005.1080p.WEB-DL-GRP  <time>
+
+$ udl history --event completed --limit 1
+ID         TITLE        EVENT      QUALITY      SOURCE                      TIME
+movie:102  Have (2002)  completed  WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP  <time>
+
+$ udl history --tmdb 102
+ID         TITLE                       EVENT      QUALITY      SOURCE                      TIME
+movie:102  Have (2002)                 completed  WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP  <time>
+movie:102  Have.2002.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Have.2002.1080p.WEB-DL-GRP  <time>
+
+$ udl history --tmdb 201 -s 1 -e 1
+ID                  TITLE                         EVENT      QUALITY      SOURCE                        TIME
+episode:201:S01E01  Show S01E01                   completed  WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
+episode:201:S01E01  Show.S01E01.1080p.WEB-DL-GRP  grabbed    WEBDL-1080p  Show.S01E01.1080p.WEB-DL-GRP  <time>
+
+$ udl blocklist
+ID  MEDIA      RELEASE                       CLASS    UNTIL      REASON            TIME
+1   movie:105  Failed.2005.1080p.WEB-DL-GRP  content  permanent  missing articles  <time>
+1 active block(s)
+
+$ udl blocklist --all
+ID  MEDIA      RELEASE                       CLASS    UNTIL      REASON            TIME
+1   movie:105  Failed.2005.1080p.WEB-DL-GRP  content  permanent  missing articles  <time>
+1 active block(s)
+
+$ udl blocklist remove 1
+removed blocklist entry 1
+
+$ udl blocklist remove
+Error: give an id, or one of --media/--reason
+[exit 1]
+
+$ udl blocklist remove x
+Error: invalid blocklist ID "x": strconv.ParseInt: parsing "x": invalid syntax
+[exit 1]
+
+$ udl blocklist remove --media movie:105
+removed blocklist entries matching media="movie:105" reason=""
+
+$ udl blocklist clear
+cleared 0 blocklist entries
+
+$ udl blocklist
+blocklist empty
+
+$ udl wanted
+TYPE     TMDB  TITLE                 AIR DATE    LAST SEARCHED  SEARCHABLE
+episode  201   Show · S02E01 Return  <time>  -              yes
+movie    105   Failed (2005)         <time>  -              yes
+movie    103   No Imdb (2003)        <time>  -              NO (missing ID)
+movie    101   Wanted (2001)         <time>  -              yes
+
+$ udl schedule
+no upcoming episodes
+
+$ udl schedule --days 400
+no upcoming episodes
+
+$ udl library verify
+FINDING   TYPE     TITLE        PATH
+misnamed  movie    Have (2002)  $HOME/movies/Have (2002)/Have (2002) [WEBDL-1080p].mkv
+                                → $HOME/movies/Have (2002)/Have.2002.WEBDL-1080p.mkv
+orphan    movie                 $HOME/movies/Stray (1999)/Stray (1999).mkv
+misnamed  episode  Show S00E01  $HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv
+                                → $HOME/tv/Show (2010)/Season 00/Show.S00E01.Special.WEBDL-1080p.mkv
+misnamed  episode  Show S01E01  $HOME/tv/Show (2010)/Season 01/Show - S01E01 - Pilot [WEBDL-1080p].mkv
+                                → $HOME/tv/Show (2010)/Season 01/Show.S01E01.Pilot.WEBDL-1080p.mkv
+
+1 orphans, 3 misnamed, 0 missing
+[exit 1]
+
+$ udl library verify --all
+FINDING   TYPE     TITLE        PATH
+misnamed  movie    Have (2002)  $HOME/movies/Have (2002)/Have (2002) [WEBDL-1080p].mkv
+                                → $HOME/movies/Have (2002)/Have.2002.WEBDL-1080p.mkv
+orphan    movie                 $HOME/movies/Stray (1999)/Stray (1999).mkv
+misnamed  episode  Show S00E01  $HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv
+                                → $HOME/tv/Show (2010)/Season 00/Show.S00E01.Special.WEBDL-1080p.mkv
+misnamed  episode  Show S01E01  $HOME/tv/Show (2010)/Season 01/Show - S01E01 - Pilot [WEBDL-1080p].mkv
+                                → $HOME/tv/Show (2010)/Season 01/Show.S01E01.Pilot.WEBDL-1080p.mkv
+
+1 orphans, 3 misnamed, 0 missing
+[exit 1]
+
+$ udl library cleanup
+FINDING   TYPE     TITLE        PATH
+misnamed  movie    Have (2002)  $HOME/movies/Have (2002)/Have (2002) [WEBDL-1080p].mkv
+                                → $HOME/movies/Have (2002)/Have.2002.WEBDL-1080p.mkv
+orphan    movie                 $HOME/movies/Stray (1999)/Stray (1999).mkv
+misnamed  episode  Show S00E01  $HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv
+                                → $HOME/tv/Show (2010)/Season 00/Show.S00E01.Special.WEBDL-1080p.mkv
+misnamed  episode  Show S01E01  $HOME/tv/Show (2010)/Season 01/Show - S01E01 - Pilot [WEBDL-1080p].mkv
+                                → $HOME/tv/Show (2010)/Season 01/Show.S01E01.Pilot.WEBDL-1080p.mkv
+
+4 scanned, 0 ok, 1 orphans, 3 misnamed, 0 missing
+
+$ udl library cleanup --delete --execute
+FINDING   TYPE     TITLE        PATH
+misnamed  movie    Have (2002)  $HOME/movies/Have (2002)/Have (2002) [WEBDL-1080p].mkv
+                                → $HOME/movies/Have (2002)/Have.2002.WEBDL-1080p.mkv
+orphan    movie                 $HOME/movies/Stray (1999)/Stray (1999).mkv (deleted)
+misnamed  episode  Show S00E01  $HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv
+                                → $HOME/tv/Show (2010)/Season 00/Show.S00E01.Special.WEBDL-1080p.mkv
+misnamed  episode  Show S01E01  $HOME/tv/Show (2010)/Season 01/Show - S01E01 - Pilot [WEBDL-1080p].mkv
+                                → $HOME/tv/Show (2010)/Season 01/Show.S01E01.Pilot.WEBDL-1080p.mkv
+
+4 scanned, 0 ok, 1 orphans, 3 misnamed, 0 missing, 1 empty dirs removed
+
+$ udl library cleanup --all
+FINDING   TYPE     TITLE        PATH
+misnamed  movie    Have (2002)  $HOME/movies/Have (2002)/Have (2002) [WEBDL-1080p].mkv
+                                → $HOME/movies/Have (2002)/Have.2002.WEBDL-1080p.mkv
+misnamed  episode  Show S00E01  $HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv
+                                → $HOME/tv/Show (2010)/Season 00/Show.S00E01.Special.WEBDL-1080p.mkv
+misnamed  episode  Show S01E01  $HOME/tv/Show (2010)/Season 01/Show - S01E01 - Pilot [WEBDL-1080p].mkv
+                                → $HOME/tv/Show (2010)/Season 01/Show.S01E01.Pilot.WEBDL-1080p.mkv
+
+3 scanned, 0 ok, 0 orphans, 3 misnamed, 0 missing
+
+$ udl library prune
+Error: --unmonitored flag is required
+[exit 1]
+
+$ udl library prune --unmonitored
+ACTION  SERIES  EPISODE         SIZE  PATH
+delete  Show    S00E01 Special  3 MB  $HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv
+
+1 files, 3 MB total (dry-run: use --execute to delete)
+
+$ udl library prune --unmonitored --execute
+ACTION   SERIES  EPISODE         SIZE  PATH
+deleted  Show    S00E01 Special  3 MB  $HOME/tv/Show (2010)/Season 00/Show - S00E01 - Special [WEBDL-1080p].mkv
+
+1 files deleted, 3 MB reclaimed
+
+$ udl library prune-incomplete
+REASON   SIZE    DIR
+unknown  1.0 MB  $HOME/incomplete/leftover
+
+1 orphan dirs (1.0 MB) — dry-run: use --execute to remove
+1 dir(s) with an unrecognized name were left in place; remove them by hand if you are sure
+
+$ udl library prune-incomplete --execute
+REASON   SIZE    DIR
+unknown  1.0 MB  $HOME/incomplete/leftover
+
+1 orphan dirs (1.0 MB) — removed 0 of 1 dirs
+1 dir(s) with an unrecognized name were left in place; remove them by hand if you are sure
+
+$ udl library import $HOME/inbox
+Error: LibraryImport: TMDB client not configured
+[exit 1]
+
+$ udl library import $HOME/inbox --execute
+Error: LibraryImport: TMDB client not configured
+[exit 1]
+
+$ udl library import
+Error: accepts 1 arg(s), received 0
+[exit 1]
+
+$ udl search-trigger 999
+Error: ForceSearch: no movie or series with TMDB ID 999
+[exit 1]
+
+$ udl search-trigger --tmdb 201 -s 9 -e 9
+Error: ForceSearch: episode S09E09 not found
+[exit 1]
+
+$ udl plex servers
+plex integration not configured (set plex.token in config or PLEX_TOKEN env var)
+
+$ udl plex check 102
+Error: PlexCheck: Plex integration not configured (set plex.token or PLEX_TOKEN)
+[exit 1]
+
+$ udl plex check x
+Error: TMDB ID must be a number (use 'udl movie search' or 'udl tv search' to find it)
+[exit 1]
+
+$ udl plex cleanup
+Error: PlexCleanup: Plex integration not configured (set plex.token or PLEX_TOKEN)
+[exit 1]
+
+$ udl plex probe
+Error: PlexProbe: Plex friends are not configured
+[exit 1]
+
+$ udl nzb search some words
+no results found
+
+$ udl nzb grab
+Error: accepts 1 arg(s), received 0
+[exit 1]
+
+$ udl shadow list
+no shadow libraries configured (use 'udl shadow create')
+
+$ udl shadow create kids --type movie --mount $HOME/kids
+created shadow "kids" (movie) at $HOME/kids — add libraries with 'udl shadow add kids <server> <section>'
+
+$ udl shadow create kids --type movie --mount $HOME/kids
+Error: shadow "kids" already exists
+[exit 1]
+
+$ udl shadow create x --type nope
+Error: --type must be 'movie' or 'show'
+[exit 1]
+
+$ udl shadow create x --type show
+Error: --mount is required (the local path your Plex library points at)
+[exit 1]
+
+$ udl shadow add kids Friend Movies
+added Friend:Movies to shadow "kids" (1 sources)
+
+$ udl shadow add none a b
+Error: no shadow named "none" (see 'udl shadow list')
+[exit 1]
+
+$ udl shadow list
+NAME  TYPE   MOUNT                            SOURCES
+kids  movie  $HOME/kids  Friend:Movies
+
+$ udl shadow exclude kids
+nothing excluded from "kids"
+
+$ udl shadow exclude kids --title Muppets
+excluded from "kids": title contains "Muppets"
+
+$ udl shadow exclude kids
+title contains "Muppets"
+
+$ udl shadow include kids 550
+Error: tmdb:550 is not an exclusion of "kids"
+[exit 1]
+
+$ udl shadow covered 102
+Error: load shadow manifests: open $HOME/.config/udl/shadow: no such file or directory
+[exit 1]
+
+$ udl shadow manifest none
+Error: no shadow named "none" (see 'udl shadow list')
+[exit 1]
+
+$ udl shadow sources none
+Error: no shadow named "none" (see 'udl shadow list')
+[exit 1]
+
+$ udl config show
+Quality Profile  1080p
+Min Quality      WEBDL-720p
+Preferred        WEBDL-1080p
+Upgrade Until    Bluray-1080p
+Indexers         
+Library TV       $HOME/tv
+Library Movies   $HOME/movies
+Incomplete       $HOME/incomplete
+Plex             false
+Seerr            false
+
+$ udl config check
+config OK
+

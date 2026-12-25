@@ -35,7 +35,7 @@ func startTestServer(t *testing.T) *rpc.Client {
 	cfg := &config.Config{}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	go serve(ln, cfg, db, nil, log)
+	go ServeCommands(ln, cfg, db, nil, log)
 	t.Cleanup(func() { ln.Close() })
 
 	client, err := rpc.Dial("unix", sockPath)
