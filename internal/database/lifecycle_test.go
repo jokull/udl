@@ -185,3 +185,15 @@ func TestUnpark(t *testing.T) {
 		t.Errorf("status = %s", it.Status)
 	}
 }
+
+// "All releases exhausted" from one search must not fail what another queued.
+func TestExhaustedSearchSparesQueuedItem(t *testing.T) {
+	db, id := lifecycleMovie(t)
+	grab(t, db, id)
+	if err := db.SetMediaDownloadError("movie", id, "all releases exhausted"); !errors.Is(err, ErrTransition) {
+		t.Errorf("err = %v, want refused", err)
+	}
+	if it := item(t, db, id); it.Status != "queued" || it.ErrorMsg.Valid {
+		t.Errorf("item = %+v", it)
+	}
+}

@@ -293,9 +293,10 @@ func failedWith(msg string, from []string) change {
 	}
 }
 
-// SetMediaDownloadError marks a media item as failed with an error message.
+// SetMediaDownloadError marks a wanted item as failed because no release could
+// be found. It is refused if another search has queued one in the meantime.
 func (db *DB) SetMediaDownloadError(category string, id int64, errMsg string) error {
-	return db.changeOne(category, id, failedWith(errMsg, nil))
+	return db.changeOne(category, id, failedWith(errMsg, []string{"wanted"}))
 }
 
 // RequeueInterrupted puts downloads cut off by a restart back in the queue.
