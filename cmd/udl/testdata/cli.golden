@@ -1,10 +1,10 @@
 $ udl movie list
 TMDB ID  TITLE    YEAR  LANG  STATUS      QUALITY      ADDED       FILE
-101      Wanted   2001  en    wanted                   <time>  
-102      Have     2002  is    downloaded  WEBDL-1080p  <time>  Have (2002) [WEBDL-1080p].mkv
-103      No Imdb  2003        wanted                   <time>  
-104      Queued   2004  en    queued                   <time>  
 105      Failed   2005  en    failed                   <time>  
+104      Queued   2004  en    queued                   <time>  
+103      No Imdb  2003        wanted                   <time>  
+102      Have     2002  is    downloaded  WEBDL-1080p  <time>  Have (2002) [WEBDL-1080p].mkv
+101      Wanted   2001  en    wanted                   <time>  
 
 $ udl movie info 101
 tmdb:101  Wanted (2001)
@@ -83,11 +83,11 @@ deleted: Have (2002)
 
 $ udl movie list
 TMDB ID  TITLE    YEAR  LANG  STATUS  QUALITY  ADDED       FILE
-101      Wanted   2001  en    wanted           <time>  
-102      Have     2002  is    wanted           <time>  
-103      No Imdb  2003        wanted           <time>  
-104      Queued   2004  en    queued           <time>  
 105      Failed   2005  en    failed           <time>  
+104      Queued   2004  en    queued           <time>  
+103      No Imdb  2003        wanted           <time>  
+102      Have     2002  is    wanted           <time>  
+101      Wanted   2001  en    wanted           <time>  
 
 $ udl movie delete 101
 Error: MovieDelete: "Wanted" has no downloaded file (status: wanted)
@@ -100,11 +100,11 @@ deleted: Have (2002)
 
 $ udl movie list
 TMDB ID  TITLE    YEAR  LANG  STATUS  QUALITY  ADDED       FILE
-101      Wanted   2001  en    wanted           <time>  
-102      Have     2002  is    wanted           <time>  
-103      No Imdb  2003        wanted           <time>  
-104      Queued   2004  en    queued           <time>  
 105      Failed   2005  en    failed           <time>  
+104      Queued   2004  en    queued           <time>  
+103      No Imdb  2003        wanted           <time>  
+102      Have     2002  is    wanted           <time>  
+101      Wanted   2001  en    wanted           <time>  
 
 $ udl blocklist
 ID  MEDIA      RELEASE                       CLASS    UNTIL      REASON                            TIME
@@ -124,9 +124,9 @@ removed: Wanted (2001) [tmdb=101]
 
 $ udl movie list
 TMDB ID  TITLE    YEAR  LANG  STATUS  QUALITY  ADDED       FILE
-103      No Imdb  2003        wanted           <time>  
-104      Queued   2004  en    queued           <time>  
 105      Failed   2005  en    failed           <time>  
+104      Queued   2004  en    queued           <time>  
+103      No Imdb  2003        wanted           <time>  
 
 $ udl movie
 Manage movies
@@ -746,12 +746,31 @@ $ udl movie list --json
 {
   "movies": [
     {
-      "id": 1,
-      "tmdb_id": 101,
-      "imdb_id": "tt0000101",
-      "title": "Wanted",
-      "year": 2001,
+      "id": 5,
+      "tmdb_id": 105,
+      "imdb_id": "tt0000105",
+      "title": "Failed",
+      "year": 2005,
       "original_language": "en",
+      "status": "failed",
+      "added_at": "<time>",
+      "download_error": "missing articles"
+    },
+    {
+      "id": 4,
+      "tmdb_id": 104,
+      "imdb_id": "tt0000104",
+      "title": "Queued",
+      "year": 2004,
+      "original_language": "en",
+      "status": "queued",
+      "added_at": "<time>"
+    },
+    {
+      "id": 3,
+      "tmdb_id": 103,
+      "title": "No Imdb",
+      "year": 2003,
       "status": "wanted",
       "added_at": "<time>"
     },
@@ -768,33 +787,14 @@ $ udl movie list --json
       "added_at": "<time>"
     },
     {
-      "id": 3,
-      "tmdb_id": 103,
-      "title": "No Imdb",
-      "year": 2003,
+      "id": 1,
+      "tmdb_id": 101,
+      "imdb_id": "tt0000101",
+      "title": "Wanted",
+      "year": 2001,
+      "original_language": "en",
       "status": "wanted",
       "added_at": "<time>"
-    },
-    {
-      "id": 4,
-      "tmdb_id": 104,
-      "imdb_id": "tt0000104",
-      "title": "Queued",
-      "year": 2004,
-      "original_language": "en",
-      "status": "queued",
-      "added_at": "<time>"
-    },
-    {
-      "id": 5,
-      "tmdb_id": 105,
-      "imdb_id": "tt0000105",
-      "title": "Failed",
-      "year": 2005,
-      "original_language": "en",
-      "status": "failed",
-      "added_at": "<time>",
-      "download_error": "missing articles"
     }
   ]
 }

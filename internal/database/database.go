@@ -369,7 +369,7 @@ func (db *DB) AddMovie(tmdbID int, imdbID, title string, year int, originalLangu
 func (db *DB) ListMovies() ([]Movie, error) {
 	rows, err := db.Query(
 		`SELECT id, tmdb_id, imdb_id, title, year, original_language, poster_path, status, quality, file_path, added_at, download_error
-		 FROM movies ORDER BY added_at DESC`,
+		 FROM movies ORDER BY added_at DESC, id DESC`,
 	)
 	if err != nil {
 		return nil, err
@@ -392,7 +392,7 @@ func (db *DB) ListMovies() ([]Movie, error) {
 func (db *DB) WantedMovies() ([]Movie, error) {
 	rows, err := db.Query(
 		`SELECT id, tmdb_id, imdb_id, title, year, original_language, poster_path, status, quality, file_path, added_at
-		 FROM movies WHERE status = 'wanted' ORDER BY added_at DESC`,
+		 FROM movies WHERE status = 'wanted' ORDER BY added_at DESC, id DESC`,
 	)
 	if err != nil {
 		return nil, err
@@ -444,7 +444,7 @@ func (db *DB) AddSeries(tmdbID, tvdbID int, imdbID, title string, year int, orig
 func (db *DB) ListSeries() ([]Series, error) {
 	rows, err := db.Query(
 		`SELECT id, tmdb_id, tvdb_id, imdb_id, title, year, original_language, poster_path, status, added_at, last_refreshed_at
-		 FROM series ORDER BY added_at DESC`,
+		 FROM series ORDER BY added_at DESC, id DESC`,
 	)
 	if err != nil {
 		return nil, err
@@ -1543,7 +1543,7 @@ func (db *DB) FindEpisode(seriesID int64, season, episode int) (*Episode, error)
 func (db *DB) DownloadedMovies() ([]Movie, error) {
 	rows, err := db.Query(
 		`SELECT id, tmdb_id, imdb_id, title, year, status, quality, file_path, added_at
-		 FROM movies WHERE status = 'downloaded' ORDER BY added_at DESC`,
+		 FROM movies WHERE status = 'downloaded' ORDER BY added_at DESC, id DESC`,
 	)
 	if err != nil {
 		return nil, err
