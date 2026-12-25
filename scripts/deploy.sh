@@ -24,6 +24,7 @@ STAGE="$BIN.new"
 PLIST="${UDL_PLIST:-$HOME/Library/LaunchAgents/com.udl.daemon.plist}"
 SHADOW_DIR="${UDL_SHADOW_DIR:-$HOME/.config/udl/shadow}"
 SIGN_ID="${UDL_SIGN_ID:-UDL}"
+MCP_LABEL="com.jokull.udl-mcp"
 
 usage() {
     echo "usage: $0 {build|sign|activate|status}" >&2
@@ -109,6 +110,11 @@ cmd_activate() {
     launchctl load "$PLIST"
 
     sleep 2
+    # The MCP server talks to the daemon, which only answers its own build.
+    if launchctl list "$MCP_LABEL" >/dev/null 2>&1; then
+        echo "restarting $MCP_LABEL"
+        launchctl kickstart -k "gui/$(id -u)/$MCP_LABEL"
+    fi
     hand_over_shadows
     cmd_status
 }
@@ -173,19 +179,19 @@ cmd_status() {
         echo "binary:  $BIN (signed)"
     fi
 
-    shadow_versions || result=1
+    agent_versions || result=1
     return "$result"
 }
 
 # Replacing an executable does not update processes already running it. A start
 # time before the installed binary's mtime is a conservative signal that an
 # agent still runs the old code.
-shadow_versions() {
+agent_versions() {
     local installed listing pid status label started epoch result=0
     installed=$(stat -f '%m' "$BIN") || return 1
     listing=$(launchctl list) || return 1
     while read -r pid status label; do
-        [[ "$label" == com.jokull.udl-shadow-* ]] || continue
+        [[ "$label" == com.jokull.udl-shadow-* || "$label" == "$MCP_LABEL" ]] || continue
         if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
             echo "agent:   $label NOT running"
             result=1

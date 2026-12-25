@@ -2822,7 +2822,7 @@ func ServeWithContext(ctx context.Context, cfg *config.Config, db *database.DB, 
 	dl := NewDownloader(svc, log)
 	svc.dl = dl
 	server := rpc.NewServer()
-	if err := server.Register(svc); err != nil {
+	if err := server.RegisterName(serviceName(), svc); err != nil {
 		ln.Close()
 		return err
 	}
@@ -3374,7 +3374,7 @@ func ServeCommands(ln net.Listener, cfg *config.Config, db *database.DB, tc *tmd
 	svc := &Service{cfg: cfg, db: db, tmdb: tc, log: log}
 	svc.dl = NewDownloader(svc, log)
 	server := rpc.NewServer()
-	if err := server.Register(svc); err != nil {
+	if err := server.RegisterName(serviceName(), svc); err != nil {
 		ln.Close()
 		return err
 	}

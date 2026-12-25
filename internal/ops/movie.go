@@ -58,7 +58,7 @@ locally: status becomes "wanted" and the indexers are searched immediately.`,
 				if err := daemon.Call(ctx, "MovieInfo", in, &out.MovieInfoReply); err != nil {
 					return nil, err
 				}
-				out.Shadows, _ = shadow.Covered(out.TmdbID, "") // none are built
+				out.Shadows, _ = shadow.Covered(out.TmdbID, out.ImdbID) // none are built
 				return out, nil
 			},
 			Render: renderMovieInfo,

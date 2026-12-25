@@ -51,7 +51,7 @@ func TestListMoviesEmpty(t *testing.T) {
 	client := startTestServer(t)
 
 	var reply MovieListReply
-	if err := client.Call("Service.ListMovies", &Empty{}, &reply); err != nil {
+	if err := client.Call(serviceName()+".ListMovies", &Empty{}, &reply); err != nil {
 		t.Fatalf("Service.ListMovies: %v", err)
 	}
 	if len(reply.Movies) != 0 {
@@ -63,7 +63,7 @@ func TestListSeriesEmpty(t *testing.T) {
 	client := startTestServer(t)
 
 	var reply SeriesListReply
-	if err := client.Call("Service.ListSeries", &Empty{}, &reply); err != nil {
+	if err := client.Call(serviceName()+".ListSeries", &Empty{}, &reply); err != nil {
 		t.Fatalf("Service.ListSeries: %v", err)
 	}
 	if len(reply.Series) != 0 {
@@ -75,7 +75,7 @@ func TestStatusRunning(t *testing.T) {
 	client := startTestServer(t)
 
 	var reply StatusReply
-	if err := client.Call("Service.Status", &Empty{}, &reply); err != nil {
+	if err := client.Call(serviceName()+".Status", &Empty{}, &reply); err != nil {
 		t.Fatalf("Service.Status: %v", err)
 	}
 	if !reply.Running {
@@ -87,7 +87,7 @@ func TestAddMovieNoTMDB(t *testing.T) {
 	client := startTestServer(t)
 
 	var reply AddMovieReply
-	err := client.Call("Service.AddMovie", &AddMovieArgs{TmdbID: 550}, &reply)
+	err := client.Call(serviceName()+".AddMovie", &AddMovieArgs{TmdbID: 550}, &reply)
 	if err == nil {
 		t.Fatal("Service.AddMovie: expected error when TMDB client is nil, got nil")
 	}
@@ -97,7 +97,7 @@ func TestQueueEmpty(t *testing.T) {
 	client := startTestServer(t)
 
 	var reply QueueReply
-	if err := client.Call("Service.Queue", &Empty{}, &reply); err != nil {
+	if err := client.Call(serviceName()+".Queue", &Empty{}, &reply); err != nil {
 		t.Fatalf("Service.Queue: %v", err)
 	}
 	if len(reply.Items) != 0 {
@@ -109,7 +109,7 @@ func TestHistoryEmpty(t *testing.T) {
 	client := startTestServer(t)
 
 	var reply HistoryReply
-	if err := client.Call("Service.History", &Empty{}, &reply); err != nil {
+	if err := client.Call(serviceName()+".History", &Empty{}, &reply); err != nil {
 		t.Fatalf("Service.History: %v", err)
 	}
 	if len(reply.Events) != 0 {

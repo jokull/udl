@@ -30,7 +30,7 @@ fixture_listing=$1
 fixture_epoch=$2
 launchctl() { echo "$fixture_listing"; }
 date() { echo "$fixture_epoch"; }
-shadow_versions
+agent_versions
 `, "deploy-test", tc.listing, tc.epoch)
 			out, err := cmd.CombinedOutput()
 			if (err != nil) != tc.failed || !strings.Contains(string(out), tc.want) {

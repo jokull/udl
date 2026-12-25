@@ -2,10 +2,16 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
+	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // The ...Args types below and in the other files are also the definition of
@@ -69,6 +75,44 @@ func (t *MediaTarget) UnmarshalText(text []byte) error {
 	return nil
 }
 
+// serviceName is the name the daemon answers to. It holds a fingerprint of
+// every request and reply, because gob matches fields by name and leaves out
+// what it does not know: a command from another build could otherwise lose its
+// target on the way, and "retry this" would arrive as "retry everything".
+var serviceName = sync.OnceValue(func() string {
+	h := sha256.New()
+	t := reflect.TypeFor[*Service]()
+	for i := range t.NumMethod() {
+		m := t.Method(i)
+		fmt.Fprint(h, m.Name)
+		for j := 1; j < m.Type.NumIn(); j++ {
+			describe(h, m.Type.In(j), nil)
+		}
+	}
+	return fmt.Sprintf("udl-%x", h.Sum(nil)[:6])
+})
+
+// describe writes the shape of a type: names and types of fields, all the way
+// down.
+func describe(w io.Writer, t reflect.Type, seen []reflect.Type) {
+	fmt.Fprint(w, " ", t.Kind())
+	switch t.Kind() {
+	case reflect.Map:
+		describe(w, t.Key(), seen)
+		describe(w, t.Elem(), seen)
+	case reflect.Pointer, reflect.Slice, reflect.Array:
+		describe(w, t.Elem(), seen)
+	case reflect.Struct:
+		if slices.Contains(seen, t) {
+			return
+		}
+		for i := range t.NumField() {
+			fmt.Fprint(w, " ", t.Field(i).Name)
+			describe(w, t.Field(i).Type, append(seen, t))
+		}
+	}
+}
+
 // Call asks the daemon for one operation. When ctx ends first the daemon still
 // finishes what it started.
 func Call(ctx context.Context, method string, args, reply any) error {
@@ -77,9 +121,12 @@ func Call(ctx context.Context, method string, args, reply any) error {
 		return fmt.Errorf("cannot connect to daemon: %w", err)
 	}
 	defer client.Close()
-	call := client.Go("Service."+method, args, reply, nil)
+	call := client.Go(serviceName()+"."+method, args, reply, nil)
 	select {
 	case <-call.Done:
+		if call.Error != nil && strings.HasPrefix(call.Error.Error(), "rpc: can't find service") {
+			return errors.New("the daemon runs another version of udl: restart it, or this program if it is the older one")
+		}
 		return call.Error
 	case <-ctx.Done():
 		return fmt.Errorf("no answer in time; the daemon may still be working on it, so check before repeating: %w", ctx.Err())
