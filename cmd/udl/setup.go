@@ -136,6 +136,7 @@ apikey = ""
 # https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/
 # [plex]
 # token = ""
+# watchlist = true  # add new Universal Watchlist gaps; existing Plex/friend copies are skipped
 
 # ── Optional: Web UI ──
 # [web]

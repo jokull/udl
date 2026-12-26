@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jokull/udl/internal/plex"
 	"github.com/jokull/udl/internal/seerr"
 	"github.com/jokull/udl/internal/tmdb"
 	"github.com/jokull/udl/internal/tvmaze"
@@ -13,12 +14,13 @@ import (
 
 // Scheduler runs periodic tasks for the daemon.
 type Scheduler struct {
-	svc      *Service
-	tmdb     *tmdb.Client
-	tvmaze   *tvmaze.Client
-	seerr    *seerr.Client // nil if Seerr integration is disabled
-	stop     chan struct{}
-	stopOnce sync.Once
+	svc           *Service
+	tmdb          *tmdb.Client
+	tvmaze        *tvmaze.Client
+	seerr         *seerr.Client // nil if Seerr integration is disabled
+	stop          chan struct{}
+	stopOnce      sync.Once
+	watchlistETag string
 }
 
 // NewScheduler creates a scheduler that shares the Service's searcher, DB,
@@ -43,6 +45,170 @@ func (s *Scheduler) Start(ctx context.Context) {
 	if s.seerr != nil {
 		go s.seerrApproveLoop(ctx)
 	}
+	if s.svc.plex != nil && s.svc.cfg.Plex.Watchlist {
+		go s.watchlistLoop(ctx)
+	}
+}
+
+// watchlistLoop conditionally checks Plex once a minute. Plex's documented
+// webhooks do not include Universal Watchlist changes; ETag makes unchanged
+// checks a 304 with no XML body.
+func (s *Scheduler) watchlistLoop(ctx context.Context) {
+	s.runWatchlistSync(ctx)
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.stop:
+			return
+		case <-ticker.C:
+			s.runWatchlistSync(ctx)
+		}
+	}
+}
+
+func (s *Scheduler) runWatchlistSync(ctx context.Context) {
+	result, err := s.svc.plex.Watchlist(ctx, s.watchlistETag)
+	if err != nil {
+		s.svc.log.Error("watchlist: fetch failed", "error", err)
+		return
+	}
+	if result.NotModified {
+		return
+	}
+
+	added, available, tracked, skipped := 0, 0, 0, 0
+	complete := true
+	for _, item := range result.Items {
+		if item.TMDBID == 0 {
+			s.svc.log.Warn("watchlist: item has no TMDB identity", "title", item.Title, "year", item.Year)
+			skipped++
+			continue
+		}
+		switch item.Type {
+		case "movie":
+			existing, lookupErr := s.svc.db.FindMovieByTmdbID(item.TMDBID)
+			if lookupErr != nil {
+				s.svc.log.Error("watchlist: movie lookup failed", "title", item.Title, "error", lookupErr)
+				complete = false
+				continue
+			}
+			if existing != nil {
+				tracked++
+				continue
+			}
+			present, checkErr := s.watchlistMovieAvailable(item)
+			if checkErr != nil {
+				s.svc.log.Warn("watchlist: movie availability uncertain", "title", item.Title, "error", checkErr)
+				complete = false
+				continue
+			}
+			if present {
+				available++
+				continue
+			}
+			var reply AddMovieReply
+			if err := s.svc.AddMovie(&AddMovieArgs{TmdbID: TMDBID(item.TMDBID)}, &reply); err != nil {
+				s.svc.log.Error("watchlist: add movie failed", "title", item.Title, "error", err)
+				complete = false
+				continue
+			}
+			added++
+			s.svc.log.Info("watchlist: added movie", "title", reply.Title, "year", reply.Year)
+		case "show":
+			existing, lookupErr := s.svc.db.FindSeriesByTmdbID(item.TMDBID)
+			if lookupErr != nil {
+				s.svc.log.Error("watchlist: series lookup failed", "title", item.Title, "error", lookupErr)
+				complete = false
+				continue
+			}
+			if existing != nil {
+				tracked++
+				continue
+			}
+			present, checkErr := s.watchlistSeriesAvailable(item)
+			if checkErr != nil {
+				s.svc.log.Warn("watchlist: series availability uncertain", "title", item.Title, "error", checkErr)
+				complete = false
+				continue
+			}
+			if present {
+				available++
+				continue
+			}
+			var reply AddSeriesReply
+			if err := s.svc.AddSeries(&AddSeriesArgs{TmdbID: TMDBID(item.TMDBID)}, &reply); err != nil {
+				s.svc.log.Error("watchlist: add series failed", "title", item.Title, "error", err)
+				complete = false
+				continue
+			}
+			added++
+			s.svc.log.Info("watchlist: added series", "title", reply.Title, "year", reply.Year)
+		default:
+			skipped++
+		}
+	}
+	if complete {
+		s.watchlistETag = result.ETag
+	}
+	s.svc.log.Info("watchlist: sync complete", "items", len(result.Items), "added", added,
+		"available", available, "tracked", tracked, "skipped", skipped, "complete", complete)
+}
+
+func (s *Scheduler) watchlistMovieAvailable(item plex.WatchlistItem) (bool, error) {
+	owned, err := s.svc.plex.DiscoverOwnedServer()
+	if err != nil {
+		return false, err
+	}
+	matches, err := s.svc.plex.SearchMovie(*owned, item.Title, item.Year, item.IMDBID, item.TMDBID)
+	if err != nil || len(matches) > 0 {
+		return len(matches) > 0, err
+	}
+	servers, err := s.svc.plex.DiscoverServers()
+	if err != nil {
+		return false, err
+	}
+	var uncertain error
+	for _, server := range servers {
+		matches, searchErr := s.svc.plex.SearchMovie(server, item.Title, item.Year, item.IMDBID, item.TMDBID)
+		if searchErr != nil {
+			uncertain = searchErr
+			continue
+		}
+		if len(matches) > 0 {
+			return true, nil
+		}
+	}
+	return false, uncertain
+}
+
+func (s *Scheduler) watchlistSeriesAvailable(item plex.WatchlistItem) (bool, error) {
+	owned, err := s.svc.plex.DiscoverOwnedServer()
+	if err != nil {
+		return false, err
+	}
+	match, err := s.svc.plex.SearchShow(*owned, item.Title, item.Year, item.IMDBID, item.TMDBID)
+	if err != nil || match != nil {
+		return match != nil, err
+	}
+	servers, err := s.svc.plex.DiscoverServers()
+	if err != nil {
+		return false, err
+	}
+	var uncertain error
+	for _, server := range servers {
+		match, searchErr := s.svc.plex.SearchShow(server, item.Title, item.Year, item.IMDBID, item.TMDBID)
+		if searchErr != nil {
+			uncertain = searchErr
+			continue
+		}
+		if match != nil {
+			return true, nil
+		}
+	}
+	return false, uncertain
 }
 
 // Stop signals the scheduler to stop. Safe to call multiple times.

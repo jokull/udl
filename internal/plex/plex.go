@@ -22,14 +22,15 @@ import (
 
 // Client is a Plex API client scoped to a single authentication token.
 type Client struct {
-	token       string
-	httpClient  *http.Client
-	servers     []Server
-	serversErr  error
-	serversOnce sync.Once
-	ownedServer *Server
-	ownedMu     sync.Mutex
-	mu          sync.Mutex // protects episodeCache only
+	token        string
+	httpClient   *http.Client
+	watchlistURL string
+	servers      []Server
+	serversErr   error
+	serversOnce  sync.Once
+	ownedServer  *Server
+	ownedMu      sync.Mutex
+	mu           sync.Mutex // protects episodeCache only
 
 	// limiter throttles outgoing requests when set (see SetRateLimit).
 	limiter       *rateLimiter
@@ -133,12 +134,58 @@ type WatchHistoryEntry struct {
 // (from plex.tv account or X-Plex-Token).
 func New(token string) *Client {
 	return &Client{
-		token: token,
+		token:        token,
+		watchlistURL: defaultWatchlistURL,
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
 		},
 		episodeCache: make(map[string][]episodeMeta),
 	}
+}
+
+// SearchShow searches a specific server for a TV series by stable external
+// identity, falling back to title and year only when Plex omitted GUIDs.
+func (c *Client) SearchShow(srv Server, title string, year int, imdbID string, tmdbID int) (*MediaMatch, error) {
+	searchURL := fmt.Sprintf("%s/hubs/search?query=%s&limit=10&includeGuids=1", srv.URI, url.QueryEscape(title))
+	req, err := http.NewRequest(http.MethodGet, searchURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.setServerHeaders(req, srv.AccessToken)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("plex: search %s: status %d", srv.Name, resp.StatusCode)
+	}
+	var result hubSearchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("plex: decode show search: %w", err)
+	}
+	for _, hub := range result.MediaContainer.Hub {
+		if hub.Type != "show" {
+			continue
+		}
+		for _, meta := range hub.Metadata {
+			if meta.Type != "show" {
+				continue
+			}
+			matched := imdbID != "" && matchesIMDBGUID(meta.GUID, imdbID)
+			if !matched && tmdbID > 0 {
+				matched = matchesTMDBGUID(meta.GUID, tmdbID)
+			}
+			if !matched && strings.EqualFold(meta.Title, title) && (year == 0 || meta.Year == year) {
+				matched = true
+			}
+			if matched {
+				return &MediaMatch{ServerName: srv.Name, ServerURI: srv.URI, AccessToken: srv.AccessToken,
+					RatingKey: meta.RatingKey, Title: meta.Title, Year: meta.Year}, nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 // MapResolution maps a Plex videoResolution string to a UDL quality tier.

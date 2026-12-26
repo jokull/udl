@@ -34,7 +34,8 @@ type TMDBConfig struct {
 // available (from config or PLEX_TOKEN env var), UDL checks friends' servers
 // before downloading.
 type PlexConfig struct {
-	Token string `toml:"token"`
+	Token     string `toml:"token"`
+	Watchlist bool   `toml:"watchlist"` // sync new Plex Watchlist items into UDL
 	// Servers are optional per-server overrides. Server reputation is derived
 	// from observed transfers (see server_attempts); these entries exist only
 	// for what observation cannot know — a friend to avoid, or one to favour.

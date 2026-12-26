@@ -524,6 +524,7 @@ apikey = "key"
 
 [plex]
 token = "your-plex-token"  # optional, enables friend library checking + cleanup
+watchlist = true            # optional: add new Watchlist gaps; local/shadow/friend copies are skipped
 
 # Optional per-server overrides. Reputation is derived automatically from
 # observed transfers (success rate and measured throughput); these entries are
