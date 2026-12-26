@@ -97,7 +97,8 @@ func newShadowAgent(def *shadow.Def, fs *shadowfs.UnionFS, cache *shadowfs.Block
 //	SIGHUP         becomes the installed binary in place and leaves the mount;
 //	               the next server honours every handle this one gave out, so
 //	               streams stall for a moment and carry on
-//	crash          the same, but launchd starts the next server
+//	crash          the same, but launchd starts the next server, about 10 s
+//	               later if the binary was updated since login
 //	SIGTERM        unmounts, as at logout: a hard mount with no server coming
 //	               back hangs whatever reads it
 //
