@@ -1611,9 +1611,9 @@ func (d *Downloader) HealthChecks() []HealthCheck {
 		var stuckCount int
 		_ = db.QueryRow(`
 			SELECT COUNT(*) FROM (
-				SELECT status, download_started_at, retry_at FROM movies
+				SELECT status, download_started_at, retry_at FROM movies_now
 				UNION ALL
-				SELECT status, download_started_at, retry_at FROM episodes
+				SELECT status, download_started_at, retry_at FROM episodes_now
 			) WHERE status IN ('downloading', 'post_processing') AND retry_at IS NULL
 			    AND download_started_at < datetime('now', '-7 hours')`).Scan(&stuckCount)
 		if stuckCount > 0 {

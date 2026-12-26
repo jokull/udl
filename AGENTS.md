@@ -65,8 +65,13 @@ go test -race ./... -count=1   # race detector
 - **Daemon** runs: episode search (air-date-driven, 2m tick), movie search sweep (6h), downloader (polls queue every 5s)
 - **Download pipeline:** fetch NZB → parse → NNTP segment download → yEnc decode → PAR2 verify/repair → RAR/7z extract → cleanup → import to library
 - **Plex download pipeline:** probe → verified 2 MiB range blocks into a persistent `.part` (+ `.meta.json` resume sidecar) → exact-size check → rename → import. Interruptions resume from the last verified block; the partial is only discarded on terminal failures or after the retry budget is spent.
-- **Status changes (`internal/database/lifecycle.go`):** the only file that may write a
-  movie's or episode's `status` (a test enforces it). `transition` refuses illegal moves and
+- **Status is derived (`internal/database/status.go`):** the stored facts are `stage`,
+  `file_path`, `own` and `failed_until`; `statusExpr` turns them into a status. Read the views
+  `movies_now` and `episodes_now`, never the tables. A failure lapses by the clock, so no sweep
+  brings items back. The tables' `status` column is a copy for the previous release: delete it,
+  with `adoptStatus`, once a release after v0.5 is out.
+- **Status changes (`internal/database/lifecycle.go`):** the only file that may write those
+  facts (a test enforces both rules). `transition` refuses illegal moves and
   logs every change with its reason (`udl queue log [title]`). Record what belongs together
   in one transaction (status + history + blocklist). Waiting for a retry is stored
   (`retry_at`, `retry_count`), never kept in memory. A running download is recognised by the

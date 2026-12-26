@@ -260,7 +260,8 @@ CREATE TABLE IF NOT EXISTS server_attempts (
 		return fmt.Errorf("add series poster_path column: %w", err)
 	}
 
-	return nil
+	// Last, because the views list every column.
+	return db.migrateStatus()
 }
 
 // backfillBlocklistClasses assigns a failure class to rows written before the
@@ -369,7 +370,7 @@ func (db *DB) AddMovie(tmdbID int, imdbID, title string, year int, originalLangu
 func (db *DB) ListMovies() ([]Movie, error) {
 	rows, err := db.Query(
 		`SELECT id, tmdb_id, imdb_id, title, year, original_language, poster_path, status, quality, file_path, added_at, download_error
-		 FROM movies ORDER BY added_at DESC, id DESC`,
+		 FROM movies_now ORDER BY added_at DESC, id DESC`,
 	)
 	if err != nil {
 		return nil, err
@@ -392,7 +393,7 @@ func (db *DB) ListMovies() ([]Movie, error) {
 func (db *DB) WantedMovies() ([]Movie, error) {
 	rows, err := db.Query(
 		`SELECT id, tmdb_id, imdb_id, title, year, original_language, poster_path, status, quality, file_path, added_at
-		 FROM movies WHERE status = 'wanted' ORDER BY added_at DESC, id DESC`,
+		 FROM movies_now WHERE status = 'wanted' ORDER BY added_at DESC, id DESC`,
 	)
 	if err != nil {
 		return nil, err
@@ -517,7 +518,7 @@ func (db *DB) WantedEpisodes() ([]Episode, error) {
 	rows, err := db.Query(
 		`SELECT e.id, e.series_id, e.season, e.episode, e.title, e.air_date,
 		        e.monitored, e.status, e.quality, e.file_path, s.title
-		 FROM episodes e
+		 FROM episodes_now e
 		 JOIN series s ON s.id = e.series_id
 		 WHERE e.status = 'wanted'
 		   AND e.monitored = 1
@@ -551,7 +552,7 @@ func (db *DB) UpcomingEpisodes(days int) ([]Episode, error) {
 	rows, err := db.Query(`
 		SELECT e.id, e.series_id, e.season, e.episode, e.title, e.air_date,
 		       e.monitored, e.status, e.quality, e.file_path, s.title, s.tmdb_id
-		FROM episodes e
+		FROM episodes_now e
 		JOIN series s ON s.id = e.series_id
 		WHERE e.air_date IS NOT NULL AND e.air_date != ''
 		  AND e.air_date >= date('now')
@@ -581,7 +582,7 @@ func (db *DB) EpisodesForSeries(seriesID int64) ([]Episode, error) {
 		SELECT e.id, e.series_id, e.season, e.episode, e.title, e.air_date,
 		       e.monitored, e.status, e.quality, e.file_path, e.nzb_name,
 		       e.last_searched_at, s.title
-		FROM episodes e
+		FROM episodes_now e
 		JOIN series s ON s.id = e.series_id
 		WHERE e.series_id = ?
 		ORDER BY e.season, e.episode`, seriesID)
@@ -630,11 +631,11 @@ func (db *DB) SearchableEpisodes(limit int) ([]Episode, error) {
 			       COALESCE((SELECT MAX(c.id) FROM history c
 			                 WHERE c.media_type = 'episode' AND c.media_id = e.id
 			                   AND c.event IN ('completed', 'reset')), 0) AS cutoff
-			FROM episodes e
+			FROM episodes_now e
 		)
 		SELECT e.id, e.series_id, e.season, e.episode, e.title, e.air_date,
 		       e.monitored, e.status, e.quality, e.file_path, e.last_searched_at, s.title, s.tvdb_id
-		FROM episodes e
+		FROM episodes_now e
 		JOIN series s ON s.id = e.series_id
 		JOIN grab_state g ON g.episode_id = e.id
 		WHERE e.status = 'wanted'
@@ -733,7 +734,7 @@ func (db *DB) SeasonMonitoringSummary(seriesID int64) ([]SeasonMonitorInfo, erro
 		       SUM(CASE WHEN monitored = 1 THEN 1 ELSE 0 END) AS monitored,
 		       SUM(CASE WHEN status = 'wanted' AND monitored = 1 THEN 1 ELSE 0 END) AS wanted,
 		       SUM(CASE WHEN status IN ('downloaded', 'completed') THEN 1 ELSE 0 END) AS completed
-		FROM episodes
+		FROM episodes_now
 		WHERE series_id = ?
 		GROUP BY season
 		ORDER BY season`, seriesID)
@@ -757,7 +758,7 @@ func (db *DB) SeasonMonitoringSummary(seriesID int64) ([]SeasonMonitorInfo, erro
 func (db *DB) MaxSeason(seriesID int64) (int, error) {
 	var max int
 	err := db.QueryRow(
-		`SELECT COALESCE(MAX(season), 0) FROM episodes WHERE series_id = ? AND season > 0`,
+		`SELECT COALESCE(MAX(season), 0) FROM episodes_now WHERE series_id = ? AND season > 0`,
 		seriesID,
 	).Scan(&max)
 	return max, err
@@ -785,7 +786,7 @@ func (db *DB) GetMovie(id int64) (*Movie, error) {
 	var m Movie
 	err := db.QueryRow(
 		`SELECT id, tmdb_id, imdb_id, title, year, poster_path, status, quality, file_path, added_at
-		 FROM movies WHERE id = ?`, id,
+		 FROM movies_now WHERE id = ?`, id,
 	).Scan(&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year, &m.PosterPath,
 		&m.Status, &m.Quality, &m.FilePath, &m.AddedAt)
 	if err != nil {
@@ -800,7 +801,7 @@ func (db *DB) GetEpisode(id int64) (*Episode, error) {
 	err := db.QueryRow(
 		`SELECT e.id, e.series_id, e.season, e.episode, e.title, e.air_date,
 		        e.monitored, e.status, e.quality, e.file_path, s.title, s.tvdb_id
-		 FROM episodes e
+		 FROM episodes_now e
 		 JOIN series s ON s.id = e.series_id
 		 WHERE e.id = ?`, id,
 	).Scan(&ep.ID, &ep.SeriesID, &ep.Season, &ep.Episode,
@@ -828,7 +829,7 @@ func (db *DB) GetSeries(id int64) (*Series, error) {
 
 // MoviesWithoutPoster returns movies that have no poster_path set.
 func (db *DB) MoviesWithoutPoster() ([]Movie, error) {
-	rows, err := db.Query(`SELECT id, tmdb_id FROM movies WHERE poster_path IS NULL`)
+	rows, err := db.Query(`SELECT id, tmdb_id FROM movies_now WHERE poster_path IS NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -1223,7 +1224,7 @@ func (db *DB) SeriesEpisodeCounts() (map[int64][3]int, error) {
 		       COUNT(*) AS total,
 		       SUM(CASE WHEN status = 'wanted' THEN 1 ELSE 0 END) AS wanted,
 		       SUM(CASE WHEN status = 'downloaded' THEN 1 ELSE 0 END) AS have
-		FROM episodes
+		FROM episodes_now
 		GROUP BY series_id`)
 	if err != nil {
 		return nil, err
@@ -1434,7 +1435,7 @@ func (db *DB) FindMovieByTitle(title string) (*Movie, error) {
 	var m Movie
 	err := db.QueryRow(
 		`SELECT id, tmdb_id, imdb_id, title, year, status, quality, file_path, added_at
-		 FROM movies WHERE LOWER(title) = LOWER(?) LIMIT 1`, title,
+		 FROM movies_now WHERE LOWER(title) = LOWER(?) LIMIT 1`, title,
 	).Scan(&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year,
 		&m.Status, &m.Quality, &m.FilePath, &m.AddedAt)
 	if err != nil {
@@ -1454,7 +1455,7 @@ func (db *DB) FindMovie(tmdbID int, title string) (*Movie, error) {
 	err := db.QueryRow(`SELECT id, tmdb_id, imdb_id, title, year, status, quality, file_path, added_at,
 	             nzb_url, nzb_name, download_progress, download_size, download_bytes,
 	             download_error, download_source, download_started_at
-	      FROM movies WHERE `+where+` LIMIT 1`, key).Scan(
+	      FROM movies_now WHERE `+where+` LIMIT 1`, key).Scan(
 		&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year,
 		&m.Status, &m.Quality, &m.FilePath, &m.AddedAt,
 		&m.NzbURL, &m.NzbName, &m.DownloadProgress, &m.DownloadSize, &m.DownloadBytes,
@@ -1488,7 +1489,7 @@ func (db *DB) FindMovieByTmdbID(tmdbID int) (*Movie, error) {
 	var m Movie
 	err := db.QueryRow(
 		`SELECT id, tmdb_id, imdb_id, title, year, status, quality, file_path, added_at
-		 FROM movies WHERE tmdb_id = ?`, tmdbID,
+		 FROM movies_now WHERE tmdb_id = ?`, tmdbID,
 	).Scan(&m.ID, &m.TmdbID, &m.ImdbID, &m.Title, &m.Year,
 		&m.Status, &m.Quality, &m.FilePath, &m.AddedAt)
 	if err == sql.ErrNoRows {
@@ -1523,7 +1524,7 @@ func (db *DB) FindEpisode(seriesID int64, season, episode int) (*Episode, error)
 	err := db.QueryRow(
 		`SELECT e.id, e.series_id, e.season, e.episode, e.title, e.air_date,
 		        e.monitored, e.status, e.quality, e.file_path, s.title
-		 FROM episodes e
+		 FROM episodes_now e
 		 JOIN series s ON s.id = e.series_id
 		 WHERE e.series_id = ? AND e.season = ? AND e.episode = ?`,
 		seriesID, season, episode,
@@ -1543,7 +1544,7 @@ func (db *DB) FindEpisode(seriesID int64, season, episode int) (*Episode, error)
 func (db *DB) DownloadedMovies() ([]Movie, error) {
 	rows, err := db.Query(
 		`SELECT id, tmdb_id, imdb_id, title, year, status, quality, file_path, added_at
-		 FROM movies WHERE status = 'downloaded' ORDER BY added_at DESC, id DESC`,
+		 FROM movies_now WHERE status = 'downloaded' ORDER BY added_at DESC, id DESC`,
 	)
 	if err != nil {
 		return nil, err
@@ -1569,7 +1570,7 @@ func (db *DB) DownloadedEpisodes() ([]Episode, error) {
 	rows, err := db.Query(
 		`SELECT e.id, e.series_id, e.season, e.episode, e.title, e.air_date,
 		        e.status, e.quality, e.file_path, s.title, e.monitored, e.download_source
-		 FROM episodes e
+		 FROM episodes_now e
 		 JOIN series s ON s.id = e.series_id
 		 WHERE e.status = 'downloaded'
 		 ORDER BY s.title, e.season, e.episode`,
@@ -1594,7 +1595,7 @@ func (db *DB) DownloadedEpisodes() ([]Episode, error) {
 
 // AllMovieFilePaths returns a map of file_path → movie ID for all movies with a non-NULL file_path.
 func (db *DB) AllMovieFilePaths() (map[string]int64, error) {
-	rows, err := db.Query(`SELECT id, file_path FROM movies WHERE file_path IS NOT NULL AND file_path != ''`)
+	rows, err := db.Query(`SELECT id, file_path FROM movies_now WHERE file_path IS NOT NULL AND file_path != ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -1614,7 +1615,7 @@ func (db *DB) AllMovieFilePaths() (map[string]int64, error) {
 
 // AllEpisodeFilePaths returns a map of file_path → episode ID for all episodes with a non-NULL file_path.
 func (db *DB) AllEpisodeFilePaths() (map[string]int64, error) {
-	rows, err := db.Query(`SELECT id, file_path FROM episodes WHERE file_path IS NOT NULL AND file_path != ''`)
+	rows, err := db.Query(`SELECT id, file_path FROM episodes_now WHERE file_path IS NOT NULL AND file_path != ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -1639,7 +1640,7 @@ func (db *DB) UnmonitoredDownloadedEpisodes() ([]Episode, error) {
 	rows, err := db.Query(`
 		SELECT e.id, e.series_id, e.season, e.episode, e.title, e.air_date,
 		       e.monitored, e.status, e.quality, e.file_path, s.title, s.tmdb_id
-		FROM episodes e
+		FROM episodes_now e
 		JOIN series s ON s.id = e.series_id
 		WHERE e.monitored = 0 AND e.status = 'downloaded' AND e.file_path IS NOT NULL AND e.file_path != ''
 		ORDER BY s.title, e.season, e.episode`)
@@ -1709,7 +1710,7 @@ func (db *DB) ShadowMoviesForProbe(limit int) ([]Movie, error) {
 	}
 	rows, err := db.Query(`
 		SELECT id, tmdb_id, imdb_id, title, year
-		FROM movies WHERE status = 'shadow' AND tmdb_id > 0
+		FROM movies_now WHERE status = 'shadow' AND tmdb_id > 0
 		ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -1736,8 +1737,8 @@ func (db *DB) ShadowMoviesForProbe(limit int) ([]Movie, error) {
 func (db *DB) ParkedCount() (int, error) {
 	var count int
 	err := db.QueryRow(`
-		SELECT (SELECT COUNT(*) FROM movies   WHERE status = 'failed' AND download_error LIKE 'grab limit reached%')
-		     + (SELECT COUNT(*) FROM episodes WHERE status = 'failed' AND download_error LIKE 'grab limit reached%')`).Scan(&count)
+		SELECT (SELECT COUNT(*) FROM movies_now   WHERE status = 'failed' AND download_error LIKE 'grab limit reached%')
+		     + (SELECT COUNT(*) FROM episodes_now WHERE status = 'failed' AND download_error LIKE 'grab limit reached%')`).Scan(&count)
 	return count, err
 }
 
@@ -1837,7 +1838,7 @@ func (db *DB) queueItems(where string, args ...any) ([]QueueItem, error) {
 			       m.download_size, m.download_bytes, m.download_error,
 			       m.download_source, m.download_started_at, m.added_at,
 			       m.retry_count, COALESCE(m.retry_at > datetime('now'), 0)
-			FROM movies m
+			FROM movies_now m
 			UNION ALL
 			SELECT e.id, s.tmdb_id, e.series_id, 'episode',
 			       s.title || ' S' || printf('%02d', e.season) || 'E' || printf('%02d', e.episode),
@@ -1846,7 +1847,7 @@ func (db *DB) queueItems(where string, args ...any) ([]QueueItem, error) {
 			       e.download_size, e.download_bytes, e.download_error,
 			       e.download_source, e.download_started_at, CURRENT_TIMESTAMP,
 			       e.retry_count, COALESCE(e.retry_at > datetime('now'), 0)
-			FROM episodes e JOIN series s ON s.id = e.series_id)
+			FROM episodes_now e JOIN series s ON s.id = e.series_id)
 		WHERE `+where, args...)
 	if err != nil {
 		return nil, err
@@ -1874,7 +1875,7 @@ func (db *DB) UpdateMediaProgress(category string, id int64, progress float64, d
 	table := tableFor(category)
 	_, err := db.Exec(
 		fmt.Sprintf(`UPDATE %s SET download_progress = ?, download_bytes = ?
-			WHERE id = ? AND status IN ('downloading', 'post_processing')`, table),
+			WHERE id = ? AND stage IN ('downloading', 'post_processing')`, table),
 		progress, downloadedBytes, id,
 	)
 	return err
@@ -1886,7 +1887,7 @@ func (db *DB) UpdateMediaPhaseLabel(category string, id int64, phase string) err
 	table := tableFor(category)
 	_, err := db.Exec(
 		fmt.Sprintf(`UPDATE %s SET download_error = ?
-			WHERE id = ? AND status IN ('downloading', 'post_processing')`, table),
+			WHERE id = ? AND stage IN ('downloading', 'post_processing')`, table),
 		phase, id,
 	)
 	return err
@@ -1899,9 +1900,9 @@ func (db *DB) MediaQueueStats() (queued, downloading int, err error) {
 			COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN status IN ('downloading', 'post_processing') THEN 1 ELSE 0 END), 0)
 		FROM (
-			SELECT status FROM movies WHERE status IN ('queued', 'downloading', 'post_processing')
+			SELECT status FROM movies_now WHERE status IN ('queued', 'downloading', 'post_processing')
 			UNION ALL
-			SELECT status FROM episodes WHERE status IN ('queued', 'downloading', 'post_processing')
+			SELECT status FROM episodes_now WHERE status IN ('queued', 'downloading', 'post_processing')
 		)`).Scan(&queued, &downloading)
 	return
 }
@@ -1916,7 +1917,7 @@ func (db *DB) WantedItems() ([]WantedItem, error) {
 		       NULL,
 		       (imdb_id IS NOT NULL AND imdb_id != ''),
 		       status
-		FROM movies WHERE status IN ('wanted', 'failed')
+		FROM movies_now WHERE status IN ('wanted', 'failed')
 		UNION ALL
 		SELECT 'episode', e.id, s.tmdb_id, e.series_id,
 		       s.title || ' · S' || printf('%02d', e.season) || 'E' || printf('%02d', e.episode) || ' ' || COALESCE(e.title, ''),
@@ -1924,7 +1925,7 @@ func (db *DB) WantedItems() ([]WantedItem, error) {
 		       e.last_searched_at,
 		       (s.tvdb_id IS NOT NULL AND s.tvdb_id != 0),
 		       e.status
-		FROM episodes e
+		FROM episodes_now e
 		JOIN series s ON s.id = e.series_id
 		WHERE e.status IN ('wanted', 'failed')
 		  AND e.monitored = 1
@@ -1951,7 +1952,7 @@ func (db *DB) WantedItems() ([]WantedItem, error) {
 // so the episode search loop will pick them up on the next tick.
 func (db *DB) ClearWantedEpisodeSearchTimers() error {
 	_, err := db.Exec(`UPDATE episodes SET last_searched_at = NULL
-		WHERE status = 'wanted' AND monitored = 1`)
+		WHERE id IN (SELECT id FROM episodes_now WHERE status = 'wanted' AND monitored = 1)`)
 	return err
 }
 
@@ -1960,9 +1961,9 @@ func (db *DB) QueueTotalSize() (int64, error) {
 	var total sql.NullInt64
 	err := db.QueryRow(`
 		SELECT SUM(download_size) FROM (
-			SELECT download_size FROM movies WHERE status IN ('queued', 'downloading', 'post_processing') AND download_size IS NOT NULL
+			SELECT download_size FROM movies_now WHERE status IN ('queued', 'downloading', 'post_processing') AND download_size IS NOT NULL
 			UNION ALL
-			SELECT download_size FROM episodes WHERE status IN ('queued', 'downloading', 'post_processing') AND download_size IS NOT NULL
+			SELECT download_size FROM episodes_now WHERE status IN ('queued', 'downloading', 'post_processing') AND download_size IS NOT NULL
 		)`).Scan(&total)
 	if err != nil {
 		return 0, err
@@ -1978,9 +1979,9 @@ func (db *DB) FailedMediaCount24h() (int, error) {
 	var count int
 	err := db.QueryRow(`
 		SELECT COUNT(*) FROM (
-			SELECT id FROM movies WHERE status = 'failed' AND download_started_at > datetime('now', '-24 hours')
+			SELECT id FROM movies_now WHERE status = 'failed' AND download_started_at > datetime('now', '-24 hours')
 			UNION ALL
-			SELECT id FROM episodes WHERE status = 'failed' AND download_started_at > datetime('now', '-24 hours')
+			SELECT id FROM episodes_now WHERE status = 'failed' AND download_started_at > datetime('now', '-24 hours')
 		)`).Scan(&count)
 	return count, err
 }

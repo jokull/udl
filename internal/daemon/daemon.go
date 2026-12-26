@@ -1433,7 +1433,7 @@ func (s *Service) Status(args *Empty, reply *StatusReply) error {
 	reply.LibraryTV = s.cfg.Library.TV
 
 	// Count movies and series.
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM movies`).Scan(&reply.MovieCount); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM movies_now`).Scan(&reply.MovieCount); err != nil {
 		s.log.Error("status: count movies", "error", err)
 	}
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM series`).Scan(&reply.SeriesCount); err != nil {

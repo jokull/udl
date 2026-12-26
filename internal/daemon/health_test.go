@@ -168,7 +168,7 @@ func TestHealthCheck_StuckDownloads(t *testing.T) {
 
 	// Create a stuck download on the movies table.
 	movieID, _ := db.AddMovie(99001, "tt9900100", "Stuck Movie", 2024, "", "")
-	db.Exec(`UPDATE movies SET status = 'downloading', download_started_at = datetime('now', '-8 hours') WHERE id = ?`, movieID)
+	db.Exec(`UPDATE movies SET stage = 'downloading', download_started_at = datetime('now', '-8 hours') WHERE id = ?`, movieID)
 
 	checks = dl.HealthChecks()
 	found := false

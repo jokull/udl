@@ -35,7 +35,7 @@ func (db *DB) SetProfileOverride(seriesID int64, o ProfileOverride) error {
 			return fmt.Errorf("store profile override: %w", err)
 		}
 		_, err = tx.Exec(`UPDATE episodes SET last_searched_at = NULL
-			WHERE series_id = ?1 AND status = 'wanted' AND ?2 IN (-1, season) AND ?3 IN (-1, episode)`,
+			WHERE id IN (SELECT id FROM episodes_now WHERE series_id = ?1 AND status = 'wanted') AND ?2 IN (-1, season) AND ?3 IN (-1, episode)`,
 			seriesID, o.Season, o.Episode)
 		return err
 	})

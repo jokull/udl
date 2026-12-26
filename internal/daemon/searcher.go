@@ -603,20 +603,6 @@ func (s *Service) SearchAndGrabEpisode(ep *database.Episode, tvdbID int) (bool, 
 
 // SearchWantedMovies searches indexers for all wanted movies.
 func (s *Service) SearchWantedMovies() error {
-	// Reset movies that have been 'failed' for >6h back to 'wanted' so they
-	// get re-searched. New indexer results may have appeared since exhaustion.
-	if n, err := s.db.ResetFailedMedia(6 * time.Hour); err != nil {
-		s.log.Error("movie sweep: reset failed media", "error", err)
-	} else if n > 0 {
-		s.log.Info("movie sweep: reset stale failed movies to wanted", "count", n)
-	}
-
-	if n, err := s.db.UnparkMedia("movie", grabParkWindow); err != nil {
-		s.log.Error("movie sweep: unpark movies", "error", err)
-	} else if n > 0 {
-		s.log.Info("movie sweep: parked movies get another chance", "count", n)
-	}
-
 	movies, err := s.db.WantedMovies()
 	if err != nil {
 		return fmt.Errorf("wanted movies: %w", err)
@@ -692,7 +678,7 @@ const grabCooldown = 6 * time.Hour
 // a week — a new release gets posted, a friend's server comes back, a bug in the
 // client gets fixed — and a parked item is invisible to every automatic retry,
 // so the decision to give up has to expire like any other verdict.
-const grabParkWindow = 7 * 24 * time.Hour
+const grabParkWindow = database.GrabParkWindow
 
 // dbTimeLayout is the shape database.LastGrabSinceCompleted returns.
 const dbTimeLayout = "2006-01-02 15:04:05"
@@ -942,9 +928,9 @@ func existingQualityFromDB(db *database.DB, category string, mediaID int64) qual
 
 	switch category {
 	case "movie":
-		err = db.QueryRow(`SELECT COALESCE(quality, '') FROM movies WHERE id = ? AND COALESCE(file_path, '') != ''`, mediaID).Scan(&qualStr)
+		err = db.QueryRow(`SELECT COALESCE(quality, '') FROM movies_now WHERE id = ? AND COALESCE(file_path, '') != ''`, mediaID).Scan(&qualStr)
 	case "episode":
-		err = db.QueryRow(`SELECT COALESCE(quality, '') FROM episodes WHERE id = ? AND COALESCE(file_path, '') != ''`, mediaID).Scan(&qualStr)
+		err = db.QueryRow(`SELECT COALESCE(quality, '') FROM episodes_now WHERE id = ? AND COALESCE(file_path, '') != ''`, mediaID).Scan(&qualStr)
 	}
 
 	if err != nil || qualStr == "" {

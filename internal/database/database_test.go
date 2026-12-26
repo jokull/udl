@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
-	"time"
 )
 
 func mustOpen(t *testing.T) *DB {
@@ -667,7 +666,7 @@ func TestMarkGrabLimitReached(t *testing.T) {
 
 	var status, downloadError string
 	var startedAt sql.NullString
-	err := db.QueryRow(`SELECT status, COALESCE(download_error,''), download_started_at FROM episodes WHERE id = ?`, epID).
+	err := db.QueryRow(`SELECT status, COALESCE(download_error,''), download_started_at FROM episodes_now WHERE id = ?`, epID).
 		Scan(&status, &downloadError, &startedAt)
 	if err != nil {
 		t.Fatal(err)
@@ -679,16 +678,13 @@ func TestMarkGrabLimitReached(t *testing.T) {
 		t.Errorf("download_error = %q, want grab limit reached", downloadError)
 	}
 	if startedAt.Valid {
-		t.Errorf("download_started_at should be NULL so the item is not auto-reset, got %q", startedAt.String)
+		t.Errorf("download_started_at should be NULL so it is not counted as failed in 24h, got %q", startedAt.String)
 	}
 
-	// The scheduler's failed-reset must NOT resurrect a capped item.
-	n, err := db.ResetFailedEpisodes(time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 0 {
-		t.Errorf("ResetFailedEpisodes reset %d items, want 0 for grab-limited items", n)
+	// It must outlast the few hours an ordinary failure counts.
+	mustExec(t, db, `UPDATE episodes SET failed_until = datetime(failed_until, '-1 day')`)
+	if ep, err := db.GetEpisode(epID); err != nil || ep.Status != "failed" {
+		t.Errorf("a day later: %+v, %v, want still failed", ep, err)
 	}
 }
 

@@ -311,7 +311,7 @@ func (s *Service) LibraryImport(args *LibraryImportArgs, reply *LibraryImportRep
 			if dbSeries != nil {
 				// Series is tracked. Check if episode exists and is already downloaded.
 				dbEp, _ := s.db.FindEpisode(dbSeries.ID, parsed.Season, parsed.Episode)
-				if dbEp != nil && dbEp.Status == "downloaded" && dbEp.FilePath.Valid {
+				if dbEp != nil && dbEp.Status == "downloaded" && dbEp.FilePath.String != "" {
 					// Check if this is a quality upgrade.
 					existingQ := quality.Unknown
 					if dbEp.Quality.Valid {
@@ -496,7 +496,7 @@ func (s *Service) LibraryImport(args *LibraryImportArgs, reply *LibraryImportRep
 				continue
 			}
 
-			if dbMovie != nil && dbMovie.Status == "downloaded" && dbMovie.FilePath.Valid {
+			if dbMovie != nil && dbMovie.Status == "downloaded" && dbMovie.FilePath.String != "" {
 				// Check if this is a quality upgrade.
 				existingQ := quality.Unknown
 				if dbMovie.Quality.Valid {

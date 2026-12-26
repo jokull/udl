@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jokull/udl/internal/config"
 	"github.com/jokull/udl/internal/database"
@@ -269,14 +268,12 @@ func TestEpisodeSearchGrabLimitReached(t *testing.T) {
 		t.Errorf("download_error = %q, want grab limit reached", ep.DownloadError.String)
 	}
 
-	// Once failed (terminal, no download_started_at), the scheduler must not
-	// resurrect it via the 2h failed-reset.
-	n, err := s.svc.db.ResetFailedEpisodes(2 * time.Hour)
-	if err != nil {
+	// It must outlast the few hours an ordinary failure counts.
+	if _, err := s.svc.db.Exec(`UPDATE episodes SET failed_until = datetime(failed_until, '-1 day') WHERE id = ?`, target.ID); err != nil {
 		t.Fatal(err)
 	}
-	if n != 0 {
-		t.Errorf("ResetFailedEpisodes reset %d capped episodes, want 0", n)
+	if ep, err := s.svc.db.GetEpisode(target.ID); err != nil || ep.Status != "failed" {
+		t.Errorf("a day later: %+v, %v, want still failed", ep, err)
 	}
 }
 

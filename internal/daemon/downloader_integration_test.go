@@ -1340,8 +1340,8 @@ func TestStartPreservesPostProcessing(t *testing.T) {
 	movieID2, _ := db.AddMovie(40002, "tt4000200", "PostProcessing Movie", 2024, "", "")
 
 	// Set movie statuses to simulate previous daemon state.
-	db.Exec(`UPDATE movies SET status = 'downloading' WHERE id = ?`, movieID1)
-	db.Exec(`UPDATE movies SET status = 'post_processing' WHERE id = ?`, movieID2)
+	db.Exec(`UPDATE movies SET stage = 'downloading' WHERE id = ?`, movieID1)
+	db.Exec(`UPDATE movies SET stage = 'post_processing' WHERE id = ?`, movieID2)
 
 	cfg := testConfig(t)
 	d := NewDownloaderWithEngine(testSvc(cfg, db), &FakeEngine{})

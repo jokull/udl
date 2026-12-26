@@ -11,7 +11,8 @@ import (
 	"github.com/jokull/udl/internal/failure"
 )
 
-// This file is the only place that changes the status of a movie or episode.
+// This file is the only place that changes the status of a movie or episode,
+// which means the facts that status.go derives it from.
 // Every change goes through transition, which refuses moves that are not in
 // allowedMediaTransitions and logs the ones it makes, with the reason, in the
 // transitions table. TestStatusOnlyChangesInLifecycle keeps it that way.
@@ -58,7 +59,7 @@ const (
 		download_source = NULL, download_started_at = NULL, retry_at = NULL, retry_count = 0`
 	// The cleanup hints ask where a file came from, so a completed item keeps that.
 	keepSource = `, download_source = download_source`
-	clearFile  = `file_path = NULL, quality = NULL`
+	clearFile  = `quality = NULL` // factsFor clears the path
 )
 
 type change struct {
@@ -69,7 +70,8 @@ type change struct {
 	args   []any
 	where  string // which rows; required
 	params []any
-	always bool // log even when the status stays the same
+	always bool   // log even when the status stays the same
+	until  string // for "failed": when it stops counting, in SQL; "" for the usual wait
 }
 
 func categoryOf(table string) string {
@@ -91,7 +93,7 @@ func transition(tx *sql.Tx, table string, c change) (int64, error) {
 	if c.from == nil {
 		c.from = legal
 	}
-	where := "(" + c.where + ") AND status IN (" + placeholders(len(c.from)) + ")"
+	where := "(" + c.where + ") AND " + statusExpr(table) + " IN (" + placeholders(len(c.from)) + ")"
 	params := append([]any{}, c.params...)
 	for _, f := range c.from {
 		if !contains(legal, f) {
@@ -101,20 +103,21 @@ func transition(tx *sql.Tx, table string, c change) (int64, error) {
 	}
 
 	log := `INSERT INTO transitions (media_type, media_id, from_status, to_status, reason)
-		SELECT ?, id, status, ?, ? FROM ` + table + ` WHERE ` + where
+		SELECT ?, id, ` + statusExpr(table) + `, ?, ? FROM ` + table + ` WHERE ` + where
 	if !c.always {
-		log += ` AND status <> '` + c.to + `'`
+		log += ` AND ` + statusExpr(table) + ` <> '` + c.to + `'`
 	}
 	if _, err := tx.Exec(log, append([]any{categoryOf(table), c.to, c.reason}, params...)...); err != nil {
 		return 0, fmt.Errorf("log transition: %w", err)
 	}
 
-	set := "status = ?"
+	// The WHERE clause and the change are one statement, so of two that race
+	// for an item, one finds it already moved.
+	set := factsFor(table, c.to, c.until)
 	if c.set != "" {
 		set += ", " + c.set
 	}
-	args := append([]any{c.to}, c.args...)
-	res, err := tx.Exec(`UPDATE `+table+` SET `+set+` WHERE `+where, append(args, params...)...)
+	res, err := tx.Exec(`UPDATE `+table+` SET `+set+` WHERE `+where, append(append([]any{}, c.args...), params...)...)
 	if err != nil {
 		return 0, err
 	}
@@ -139,7 +142,7 @@ func transitionOne(tx *sql.Tx, category string, id int64, c change) error {
 		return err
 	}
 	var current string
-	if err := tx.QueryRow(`SELECT status FROM `+table+` WHERE id = ?`, id).Scan(&current); err != nil {
+	if err := tx.QueryRow(`SELECT status FROM `+table+`_now WHERE id = ?`, id).Scan(&current); err != nil {
 		return err
 	}
 	return fmt.Errorf("%w %s -> %s", ErrTransition, current, c.to)
@@ -165,6 +168,28 @@ func (db *DB) changeAll(tables []string, c change) (int64, error) {
 		return 0, err
 	}
 	return total, nil
+}
+
+// adoptStatus takes over what a release that stored the status wrote: at the
+// first start of this one, and after going back to an older one for a while.
+func (db *DB) adoptStatus(table string) error {
+	if _, err := db.Exec(`UPDATE ` + table + ` SET file_path = '' WHERE status = 'downloaded' AND file_path IS NULL`); err != nil {
+		return err
+	}
+	for status := range allowedMediaTransitions {
+		if status == "shadow" && table != "movies" {
+			continue
+		}
+		until := `CASE WHEN download_error LIKE '` + grabLimitPrefix + `%' THEN ` + parkedUntil(table) + `
+			ELSE datetime(COALESCE(download_started_at, CURRENT_TIMESTAMP), ` + seconds(failedFor[table]) + `) END`
+		// A failure that lapsed is not a disagreement.
+		if _, err := db.Exec(`UPDATE ` + table + ` SET ` + factsFor(table, status, until) + `
+			WHERE status = '` + status + `' AND ` + statusExpr(table) + ` <> status
+			  AND NOT (status = 'failed' AND ` + statusExpr(table) + ` = 'wanted' AND ` + lapsed + `)`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func addHistory(tx *sql.Tx, category string, id int64, title, event, source, quality string) error {
@@ -249,7 +274,7 @@ func (db *DB) CompleteDownload(category string, id int64, title, release, qualit
 	return db.WithTx(func(tx *sql.Tx) error {
 		if err := transitionOne(tx, category, id, change{
 			to: "downloaded", from: []string{"downloading", "post_processing"}, reason: "imported " + release,
-			set: clearDownload + keepSource + `, file_path = ?, quality = ?`, args: []any{nullString(path), nullString(quality)},
+			set: clearDownload + keepSource + `, file_path = ?, quality = ?`, args: []any{path, nullString(quality)},
 		}); err != nil {
 			return err
 		}
@@ -311,47 +336,15 @@ func (db *DB) RequeueInterrupted() (int64, error) {
 // Giving failed items another chance
 // ---------------------------------------------------------------------------
 
-// ResetFailedMedia resets movies that have been 'failed' for longer than `after`
-// back to 'wanted'. Used by the movie search sweep to re-try with new indexer results.
-func (db *DB) ResetFailedMedia(after time.Duration) (int64, error) {
-	return db.resetFailedTable("movies", after)
-}
-
-// ResetFailedEpisodes resets episodes that have been 'failed' for longer than `after`
-// back to 'wanted'. Used by the episode search loop to re-try with new indexer results.
-func (db *DB) ResetFailedEpisodes(after time.Duration) (int64, error) {
-	return db.resetFailedTable("episodes", after)
-}
-
-func (db *DB) resetFailedTable(table string, after time.Duration) (int64, error) {
-	return db.changeAll([]string{table}, change{
-		to: "wanted", from: []string{"failed"}, reason: "failed a while ago, trying again", set: clearDownload,
-		where:  `download_started_at IS NOT NULL AND download_started_at < ?`,
-		params: []any{time.Now().Add(-after).UTC().Format("2006-01-02 15:04:05")},
-	})
-}
-
 const grabLimitPrefix = "grab limit reached"
 
 // MarkGrabLimitReached parks an item that was grabbed too often without ever
-// completing. UnparkMedia brings it back.
+// completing, until its last grab is GrabParkWindow old.
 func (db *DB) MarkGrabLimitReached(category string, mediaID int64, attempts int) error {
 	msg := fmt.Sprintf(grabLimitPrefix+" (%d grabs without completion)", attempts)
 	return db.changeOne(category, mediaID, change{
-		to: "failed", reason: msg, set: clearDownload + `, download_error = ?`, args: []any{msg},
-	})
-}
-
-// UnparkMedia returns items parked by the grab limit to 'wanted' once their
-// last grab is older than window. Being parked must not be for ever.
-func (db *DB) UnparkMedia(category string, window time.Duration) (int64, error) {
-	table := tableFor(category)
-	return db.changeAll([]string{table}, change{
-		to: "wanted", from: []string{"failed"}, reason: "parked long enough", set: clearDownload,
-		where: `download_error LIKE '` + grabLimitPrefix + `%' AND NOT EXISTS (
-			SELECT 1 FROM history h WHERE h.media_type = ? AND h.media_id = ` + table + `.id
-			  AND h.event = 'grabbed' AND h.created_at > ?)`,
-		params: []any{categoryOf(table), time.Now().Add(-window).UTC().Format("2006-01-02 15:04:05")},
+		to: "failed", reason: msg, until: parkedUntil(tableFor(category)),
+		set: clearDownload + `, download_error = ?`, args: []any{msg},
 	})
 }
 
@@ -403,7 +396,7 @@ func (db *DB) EvictFromQueue(category string, mediaID int64) error {
 		return err
 	case "episode":
 		return db.changeOne(category, mediaID, change{
-			to: "wanted", reason: "evicted by user", set: clearDownload + ", monitored = 0",
+			to: "wanted", from: append([]string{"wanted", "failed"}, activeStatuses...), reason: "evicted by user", set: clearDownload + ", monitored = 0",
 		})
 	default:
 		return fmt.Errorf("unknown category: %s", category)
@@ -411,18 +404,15 @@ func (db *DB) EvictFromQueue(category string, mediaID int64) error {
 }
 
 // UpdateMediaStatus sets the status, quality, and file_path of a media item
-// outside the download pipeline. table must be "movies" or "episodes".
+// outside the download pipeline. table must be "movies" or "episodes". Only
+// a downloaded item has a file.
 func (db *DB) UpdateMediaStatus(table string, id int64, status, quality, filePath string) error {
-	set := `quality = ?, file_path = ?`
-	switch status { // nothing of an old download applies any more
-	case "downloaded":
-		set = clearDownload + keepSource + ", " + set
-	case "wanted", "shadow":
-		set = clearDownload + ", " + set
+	c := change{to: status, reason: "library", set: clearDownload + `, quality = ?`, args: []any{nullString(quality)}}
+	if status == "downloaded" {
+		c.set += keepSource + `, file_path = ?`
+		c.args = append(c.args, filePath)
 	}
-	return db.changeOne(table, id, change{
-		to: status, reason: "library", set: set, args: []any{nullString(quality), nullString(filePath)},
-	})
+	return db.changeOne(table, id, c)
 }
 
 // UpdateMovieStatus updates the status, quality, and file_path of a movie.

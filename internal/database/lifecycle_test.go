@@ -13,23 +13,32 @@ import (
 	"github.com/jokull/udl/internal/failure"
 )
 
-// Status is changed in lifecycle.go and nowhere else. Code that writes it
-// directly skips the rules and the log.
+// The facts behind a status change in lifecycle.go and nowhere else: code that
+// writes them directly skips the rules and the log. Reads go through the views,
+// because the tables only hold a copy of the status that goes stale.
 func TestStatusOnlyChangesInLifecycle(t *testing.T) {
-	write := regexp.MustCompile(`(?is)(UPDATE\s+(movies|episodes|%s|"\s*\+\s*\w+\s*\+\s*")\s+SET[^;` + "`" + `"]*\bstatus\s*=)`)
+	write := regexp.MustCompile(`(?is)UPDATE\s+(?:movies|episodes|%s|"\s*\+\s*\w+\s*\+\s*")\s+SET([^;` + "`" + `"]*)`)
+	fact := regexp.MustCompile(`(?i)\b(status|stage|own|failed_until|file_path)\s*=`)
+	read := regexp.MustCompile(`(?i)(DELETE\s+)?FROM\s+(movies|episodes)\b`)
 	err := filepath.WalkDir("../..", func(path string, d fs.DirEntry, err error) error {
+		base := filepath.Base(path)
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") ||
-			strings.HasSuffix(path, "_test.go") || filepath.Base(path) == "lifecycle.go" {
+			strings.HasSuffix(path, "_test.go") || base == "lifecycle.go" {
 			return err
 		}
 		src, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		for _, m := range write.FindAllString(string(src), -1) {
-			// "WHERE id = ? AND status = ..." only reads it.
-			if set, _, _ := strings.Cut(strings.ToUpper(m), "WHERE"); strings.Contains(set, "STATUS") {
-				t.Errorf("%s writes a status directly: %s", path, m)
+		for _, m := range write.FindAllStringSubmatch(string(src), -1) {
+			set, _, _ := strings.Cut(strings.ToUpper(m[1]), "WHERE")
+			if fact.MatchString(set) {
+				t.Errorf("%s changes a status directly: %s", path, m[0])
+			}
+		}
+		for _, m := range read.FindAllStringSubmatch(string(src), -1) {
+			if m[1] == "" && base != "status.go" {
+				t.Errorf("%s reads %s; use %s_now", path, m[2], m[2])
 			}
 		}
 		return nil
@@ -164,25 +173,22 @@ func TestDeferSurvivesAndClears(t *testing.T) {
 }
 
 // Parked items were excluded from the sweep that was meant to bring them back.
-func TestUnpark(t *testing.T) {
+func TestParkedItemComesBack(t *testing.T) {
 	db, id := lifecycleMovie(t)
-	if err := db.AddHistory("movie", id, "Movie", "grabbed", "x", ""); err != nil {
-		t.Fatal(err)
-	}
+	mustExec(t, db, `INSERT INTO history (media_type, media_id, event, created_at) VALUES ('movie', ?, 'grabbed', datetime('now', '-6 days'))`, id)
 	if err := db.MarkGrabLimitReached("movie", id, 10); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := db.UnparkMedia("movie", 24*time.Hour); n != 0 || err != nil {
-		t.Errorf("unparked %d too early, %v", n, err)
+	if it := item(t, db, id); it.Status != "failed" {
+		t.Errorf("status = %s a day before the end of the park window", it.Status)
 	}
-	if _, err := db.Exec(`UPDATE history SET created_at = datetime('now', '-2 days')`); err != nil {
-		t.Fatal(err)
+	// Eight days since the last grab: nothing has to run for it to come back.
+	mustExec(t, db, `UPDATE movies SET failed_until = datetime(failed_until, '-2 days')`)
+	if it := item(t, db, id); it.Status != "wanted" || it.ErrorMsg.Valid {
+		t.Errorf("after the park window: %+v", it)
 	}
-	if n, err := db.UnparkMedia("movie", 24*time.Hour); n != 1 || err != nil {
-		t.Errorf("unparked %d, %v, want 1", n, err)
-	}
-	if it := item(t, db, id); it.Status != "wanted" {
-		t.Errorf("status = %s", it.Status)
+	if n, err := db.ParkedCount(); n != 0 || err != nil {
+		t.Errorf("parked = %d, %v", n, err)
 	}
 }
 
