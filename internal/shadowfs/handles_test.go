@@ -156,6 +156,22 @@ func TestHandleNeverSwitchesFiles(t *testing.T) {
 	}
 }
 
+// A handle that promises a size since found wrong goes stale at once, so the
+// client opens the file again and no film ends where the wrong size did.
+func TestHandleGoesStaleWhenItsSizeWasWrong(t *testing.T) {
+	const p = "Film (2020)/Film.mkv"
+	u := NewUnion(t.TempDir(), film("http://v1/part/1", 100), urlFetcher{})
+	h := open(t, u, filepath.Join(t.TempDir(), "h"))
+	wrong := mint(h, p)
+	u.Reload(film("http://v1/part/1", 250))
+	if got, err := read(h, wrong); err == nil {
+		t.Errorf("handle with the wrong size reads %q", got)
+	}
+	if got, err := read(h, mint(h, p)); err != nil || got != "http://v1/" {
+		t.Errorf("corrected file reads %q, %v", got, err)
+	}
+}
+
 func TestMtimesSurviveARestart(t *testing.T) {
 	stat := func() (file, dir time.Time) {
 		u := NewUnion(t.TempDir(), film("http://x/part/1", 10), urlFetcher{})

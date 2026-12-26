@@ -116,19 +116,81 @@ func newKernelMount(t *testing.T) *kernelMount {
 		t.Fatal(err)
 	}
 	m.start("v1")
+	t.Cleanup(m.kill)
+	kernelMountAt(t, port, m.dir)
+	return m
+}
+
+// kernelMountAt mounts the export on port at dir until the test ends.
+func kernelMountAt(t *testing.T, port int, dir string) {
+	t.Helper()
 	// The production options, less resvport, which needs root.
 	opts := fmt.Sprintf("port=%d,mountport=%d,vers=3,nolocks", port, port)
-	if out, err := exec.Command("/sbin/mount", "-o", opts, "-t", "nfs", "127.0.0.1:/", m.dir).CombinedOutput(); err != nil {
-		m.kill()
+	if out, err := exec.Command("/sbin/mount", "-o", opts, "-t", "nfs", "127.0.0.1:/", dir).CombinedOutput(); err != nil {
 		t.Fatalf("mount: %v %s", err, out)
 	}
 	t.Cleanup(func() {
-		if out, err := exec.Command("/sbin/umount", "-f", m.dir).CombinedOutput(); err != nil {
+		if out, err := exec.Command("/sbin/umount", "-f", dir).CombinedOutput(); err != nil {
 			t.Errorf("umount: %v %s", err, out)
 		}
-		m.kill()
 	})
-	return m
+}
+
+// A film listed at the wrong size is corrected by its first read. The next open
+// must see all of it, not whatever the client remembers.
+func TestKernelSeesACorrectedSizeAtOnce(t *testing.T) {
+	data := filled(5<<20, 'a')
+	o := &versionedOrigin{}
+	o.set(data)
+	item := shadow.Item{VirtualPath: "Film (2026).mkv", URL: o.start(t), Size: 2 << 20, Source: "Vader", AddedAt: time.Unix(1e9, 0)}
+	c := newTestCache(t, t.TempDir())
+	u := NewUnion(t.TempDir(), []shadow.Item{item}, c)
+	u.Health = NewHealth(io.Discard)
+	var corrected time.Time
+	u.OnStale = func(_ string, size int64) {
+		if corrected.IsZero() {
+			corrected = time.Now()
+			fixed := item
+			fixed.Size, fixed.AddedAt = size, corrected
+			u.Reload([]shadow.Item{fixed})
+		}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go Serve(ln, u, filepath.Join(t.TempDir(), "handles"))
+	dir := t.TempDir()
+	kernelMountAt(t, ln.Addr().(*net.TCPAddr).Port, dir)
+
+	path := filepath.Join(dir, "Film (2026).mkv")
+	held, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if n, err := io.ReadFull(held, make([]byte, 4096)); err == nil {
+		t.Fatalf("read %d bytes of a file listed at the wrong size", n)
+	}
+	for {
+		got, err := os.ReadFile(path)
+		if err == nil && len(got) == len(data) {
+			break
+		}
+		if time.Since(corrected) > 90*time.Second {
+			t.Fatalf("still %d bytes, %v", len(got), err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	waited := time.Since(corrected)
+	t.Logf("the whole file was there after %s", waited.Round(time.Millisecond))
+	if waited > 5*time.Second {
+		t.Errorf("the client kept the wrong size for %s", waited)
+	}
+	if n, err := held.ReadAt(make([]byte, 4096), 1<<20); err == nil {
+		t.Errorf("a reader from before the correction got %d more bytes", n)
+	}
 }
 
 // check reads all of f and returns the version it saw and the longest stall.

@@ -2,6 +2,7 @@ package shadowfs
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path"
@@ -44,6 +45,10 @@ type UnionFS struct {
 
 	// Health records failed item reads; nil disables recording.
 	Health *Health
+
+	// OnStale is told when a friend's file turns out to have another size than
+	// the manifest says. It runs on the read path and must not block.
+	OnStale func(url string, size int64)
 }
 
 // lowerLayer is one immutable snapshot of the shadow items. Reload builds a
@@ -477,6 +482,15 @@ func (f *unionFile) ReadAt(p []byte, off int64) (int, error) {
 	f.fs.lastRead.Store(f.vpath, time.Now().UnixNano())
 	data, err := f.fs.fetch.ReadAt(context.Background(), f.item.URL, off, size)
 	if err != nil {
+		var stale *StaleError
+		if errors.As(err, &stale) {
+			// Nobody is watching a file that cannot be read, so let a reload
+			// replace it at once.
+			f.fs.lastRead.Delete(f.vpath)
+			if f.fs.OnStale != nil {
+				f.fs.OnStale(f.item.URL, stale.Source)
+			}
+		}
 		f.fs.Health.Record(f.item.VirtualPath, f.item.Source, err)
 		return 0, err
 	}
@@ -485,6 +499,13 @@ func (f *unionFile) ReadAt(p []byte, off int64) (int, error) {
 		return n, io.EOF
 	}
 	return n, nil
+}
+
+// corrected reports whether the remote file it names is now listed at p with another
+// size, so the size it promises is known to be wrong.
+func (u *UnionFS) corrected(p string, it *Item) bool {
+	now, ok := u.lower.Load().items[p]
+	return ok && now.URL == it.URL && now.Size != it.Size
 }
 
 func (f *unionFile) Read(p []byte) (int, error) {

@@ -22,7 +22,8 @@ import (
 // A handle names one version of one file, and is computed from it, never
 // invented. So a restarted server mints and accepts the same handles, and a
 // client reading across the restart carries on. A handle whose file is gone
-// answers ESTALE; it never reads another file's bytes.
+// answers ESTALE, as does one whose size turned out wrong; it never reads
+// another file's bytes.
 //
 //	shadow item  path, friend, part and size  known from the manifest
 //	local file   path and inode               remembered in the state file
@@ -159,6 +160,11 @@ func (h *handler) FromHandle(b []byte) (billy.Filesystem, []string, error) {
 		elem = strings.Split(t.path, "/")
 	}
 	if t.item != nil {
+		if h.fs.corrected(t.path, t.item) {
+			// Reading on would end the film where the wrong size does. Stale
+			// makes the client look the name up again.
+			return nil, nil, stale
+		}
 		return &pinnedItem{UnionFS: h.fs, target: t}, elem, nil
 	}
 	if now := h.fs.resolve(t.path); now.item != nil || now.inode != t.inode {

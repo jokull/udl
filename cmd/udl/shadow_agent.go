@@ -44,6 +44,11 @@ type shadowAgent struct {
 	lastReloadErr   string
 	deferred        int
 
+	// stale carries files whose real size is not the manifest's from the read
+	// path to run, which corrects them; corrected is when each last was.
+	stale     chan staleFile
+	corrected map[string]time.Time
+
 	// mountPath and port are set when this agent owns its mount (daemon
 	// mode); the agent then checks the mount from the client side and
 	// replaces it when it stops working.
@@ -56,6 +61,15 @@ type shadowAgent struct {
 	remounts   int
 }
 
+type staleFile struct {
+	url  string
+	size int64
+}
+
+// correctEvery is how often one file's size is corrected. A file that is still
+// being copied to the friend's server has a new size at every look.
+const correctEvery = 5 * time.Minute
+
 // mountProbeTimeout bounds one client-side check of the mount.
 const mountProbeTimeout = 10 * time.Second
 
@@ -64,7 +78,8 @@ const mountProbeTimeout = 10 * time.Second
 const mountFailsBeforeRemount = 2
 
 func newShadowAgent(def *shadow.Def, fs *shadowfs.UnionFS, cache *shadowfs.BlockCache, m *shadow.Manifest) *shadowAgent {
-	a := &shadowAgent{def: def, fs: fs, cache: cache, started: time.Now(), manifestBuiltAt: m.BuiltAt}
+	a := &shadowAgent{def: def, fs: fs, cache: cache, started: time.Now(), manifestBuiltAt: m.BuiltAt,
+		stale: make(chan staleFile, 16), corrected: make(map[string]time.Time)}
 	a.mountOK.Store(true)
 	a.mountErr.Store("")
 	a.tuningErr.Store("")
@@ -147,12 +162,13 @@ func runShadowAgent(cmd *cobra.Command, name string) (err error) {
 	cache := shadowfs.NewBlockCache(cacheDir, int64(cacheGB)<<30)
 	fs := shadowfs.NewUnion(upper, m.Items, cache)
 	fs.Health = shadowfs.NewHealth(os.Stdout)
+	a := newShadowAgent(def, fs, cache, m)
+	fs.OnStale = a.noteStale
 	served := make(chan error, 1)
 	go func() { served <- shadowfs.Serve(ln, fs, statePath) }()
 	fmt.Printf("%s serving %s: %d items on %s, local files in %s\n",
 		time.Now().UTC().Format(time.RFC3339), def.Name, fs.Len(), ln.Addr(), upper)
 
-	a := newShadowAgent(def, fs, cache, m)
 	a.mountPath, a.port = real, ln.Addr().(*net.TCPAddr).Port
 	a.takeMount(ctx, mounted)
 	if noTuning, _ := cmd.Flags().GetBool("no-tuning"); !noTuning && plexToken() != "" {
@@ -217,6 +233,8 @@ func (a *shadowAgent) run(ctx context.Context) {
 			a.writeReport()
 		case <-poll.C:
 			a.pollManifest(ctx)
+		case f := <-a.stale:
+			a.correctSize(ctx, f)
 		case now := <-beat.C:
 			// Print only when something moved, plus an hourly line so a
 			// quiet mount still shows it is alive. The old every-15s line
@@ -231,6 +249,37 @@ func (a *shadowAgent) run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// noteStale hands a file with a wrong size to run. When run is behind the note
+// is dropped; the next read of the file brings it back.
+func (a *shadowAgent) noteStale(url string, size int64) {
+	select {
+	case a.stale <- staleFile{url, size}:
+	default:
+	}
+}
+
+// correctSize puts a file's real size in the manifest and serves it. Usually
+// Plex's own scan of a new title is what finds the mismatch, so it is right
+// before anyone presses play.
+func (a *shadowAgent) correctSize(ctx context.Context, f staleFile) {
+	if time.Since(a.corrected[f.url]) < correctEvery {
+		return
+	}
+	title, err := shadow.CorrectSize(a.def.Name, f.url, f.size)
+	stamp := time.Now().UTC().Format(time.RFC3339)
+	if err != nil {
+		fmt.Printf("%s size not corrected: %v\n", stamp, err)
+		return
+	}
+	if title == "" {
+		return
+	}
+	a.corrected[f.url] = time.Now()
+	fmt.Printf("%s size corrected: %s is %s\n", stamp, title, formatSize(f.size))
+	a.manifestMod = time.Time{} // reload even if the clock did not tick between writes
+	a.pollManifest(ctx)
 }
 
 // pollManifest reloads the manifest when the file changed, and retries

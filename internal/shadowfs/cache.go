@@ -119,13 +119,26 @@ func (c *BlockCache) ExpectSize(url string, size int64) {
 		return
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if old, ok := c.expected[url]; ok && old != size {
+		// What was refused for its size may be right now.
+		delete(c.failed, url)
+	}
 	c.expected[url] = size
-	c.mu.Unlock()
 }
 
 // ErrManifestStale means a source now serves a different file (a different
-// size) than the manifest recorded. Only rebuilding the manifest fixes it.
+// size) than the manifest recorded. Only correcting the manifest fixes it.
 var ErrManifestStale = errors.New("shadowfs: source file differs from manifest")
+
+// StaleError is an ErrManifestStale that knows the size the source reports.
+type StaleError struct{ Manifest, Source int64 }
+
+func (e *StaleError) Error() string {
+	return fmt.Sprintf("%v: manifest size %d, source size %d", ErrManifestStale, e.Manifest, e.Source)
+}
+
+func (e *StaleError) Is(target error) bool { return target == ErrManifestStale }
 
 const defaultBlockSize = 2 << 20 // 2 MiB
 
@@ -540,7 +553,7 @@ func (c *BlockCache) resource(ctx context.Context, url string) (rangefetch.Resou
 			want := c.expected[url]
 			c.mu.Unlock()
 			if want > 0 && res.Size > 0 && res.Size != want {
-				err = fmt.Errorf("%w: manifest size %d, source size %d", ErrManifestStale, want, res.Size)
+				err = &StaleError{Manifest: want, Source: res.Size}
 			}
 		}
 		if err == nil {

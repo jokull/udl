@@ -50,6 +50,29 @@ func partKey(it *Item) string {
 // CheckSizes corrects next's file sizes; Rebuild does it by itself.
 func CheckSizes(ctx context.Context, prev, next *Manifest) { checkSizes(ctx, prev, next, probeSize) }
 
+// CorrectSize records the real size of the file at rawURL in a shadow's
+// manifest and returns the title it changed, "" if none. A rebuild that writes in
+// the same instant may win; the next read of the file then reports it again.
+func CorrectSize(name, rawURL string, size int64) (path string, err error) {
+	m, err := LoadManifest(name)
+	if err != nil {
+		return "", err
+	}
+	for i := range m.Items {
+		it := &m.Items[i]
+		if it.URL != rawURL || it.Size == size {
+			continue
+		}
+		m.Stats.TotalSize += size - it.Size
+		it.Size, it.AddedAt = size, time.Now()
+		path = it.VirtualPath
+	}
+	if path == "" {
+		return "", nil
+	}
+	return path, WriteManifest(m)
+}
+
 // checkSizes replaces the sizes Plex reports with the real ones for items that
 // are new, recent, or disagree with prev. A file that cannot be asked about
 // keeps the size prev had for it, which may be an earlier correction.
