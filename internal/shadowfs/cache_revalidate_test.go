@@ -233,6 +233,46 @@ func TestBlockCacheServesPinnedBlocksWhileSourceIsDown(t *testing.T) {
 	}
 }
 
+// A friend's server that refuses the first request for a moment costs the
+// reader a short wait, not an I/O error on every read for the next 30 seconds.
+func TestBlockCacheRidesOutABriefRefusal(t *testing.T) {
+	o := &versionedOrigin{}
+	o.set(filled(128<<10, 'a'))
+	url := o.start(t)
+	o.setDown(true)
+	c := newTestCache(t, t.TempDir())
+	var waits []time.Duration
+	c.fetcher.Retry.Sleep = func(d time.Duration) {
+		waits = append(waits, d)
+		o.setDown(len(waits) < 2)
+	}
+	got, err := c.ReadAt(context.Background(), url, 0, 1024)
+	if err != nil || !bytes.Equal(got, filled(1024, 'a')) {
+		t.Fatalf("read after a brief refusal: %d bytes, %v", len(got), err)
+	}
+	if len(waits) != 2 || waits[0] != 250*time.Millisecond || waits[1] != 500*time.Millisecond {
+		t.Fatalf("waited %v", waits)
+	}
+}
+
+// A source that stays down is given up on, and the failure is remembered so
+// the next read does not ask it all over again.
+func TestBlockCacheGivesUpOnASourceThatStaysDown(t *testing.T) {
+	o := &versionedOrigin{}
+	o.set(filled(128<<10, 'a'))
+	url := o.start(t)
+	o.setDown(true)
+	c := newTestCache(t, t.TempDir())
+	for range 2 {
+		if _, err := c.ReadAt(context.Background(), url, 0, 1024); err == nil {
+			t.Fatal("read succeeded with the source down")
+		}
+		if n := o.requests(); n != probeAttempts {
+			t.Fatalf("%d requests, want %d", n, probeAttempts)
+		}
+	}
+}
+
 // Concurrent readers of a changed file share one re-probe and all succeed.
 func TestBlockCacheConcurrentRevalidation(t *testing.T) {
 	o := &versionedOrigin{}

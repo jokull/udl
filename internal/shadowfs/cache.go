@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jokull/udl/internal/backoff"
 	"github.com/jokull/udl/internal/rangefetch"
 )
 
@@ -533,7 +534,7 @@ func (c *BlockCache) resource(ctx context.Context, url string) (rangefetch.Resou
 		c.probing[url] = ch
 		c.mu.Unlock()
 
-		res, err := c.fetcher.Probe(ctx, url)
+		res, err := c.probe(ctx, url)
 		if err == nil {
 			c.mu.Lock()
 			want := c.expected[url]
@@ -558,6 +559,32 @@ func (c *BlockCache) resource(ctx context.Context, url string) (rangefetch.Resou
 		c.mu.Unlock()
 		close(ch)
 		return res, err
+	}
+}
+
+// probeAttempts bounds how often one probe asks a source that answers "not
+// now". With the fetcher's delays that is just under four seconds: enough for
+// a brief refusal, short enough that blocks already on disk keep playing while
+// the source is really down.
+const probeAttempts = 5
+
+// probe asks a source for its identity, riding out a brief refusal (429 or
+// 5xx). One refusal used to fail every read of the file for probeFailureTTL.
+// Only refusals are repeated: they come back at once, while an unreachable
+// host can take the whole client timeout to say so.
+func (c *BlockCache) probe(ctx context.Context, url string) (rangefetch.Resource, error) {
+	delay := backoff.Policy{Base: c.fetcher.Retry.Base, Max: c.fetcher.Retry.Max}
+	sleep := c.fetcher.Retry.Sleep
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	for attempt := 1; ; attempt++ {
+		res, err := c.fetcher.Probe(ctx, url)
+		var refused *rangefetch.HTTPError
+		if !errors.As(err, &refused) || !rangefetch.Retryable(err) || attempt == probeAttempts || ctx.Err() != nil {
+			return res, err
+		}
+		sleep(delay.Delay(attempt))
 	}
 }
 
