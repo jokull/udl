@@ -240,6 +240,9 @@ func (db *DB) EnqueueDownload(g Grab) (bool, error) {
 
 // UpdateMediaDownloadStatus moves an item to the next step of the pipeline.
 func (db *DB) UpdateMediaDownloadStatus(category string, id int64, status string) error {
+	if !contains(activeStatuses, status) {
+		return fmt.Errorf("%q is not a step of the pipeline", status)
+	}
 	c := change{to: status, reason: "pipeline"}
 	switch status {
 	case "downloading":
@@ -407,6 +410,9 @@ func (db *DB) EvictFromQueue(category string, mediaID int64) error {
 // outside the download pipeline. table must be "movies" or "episodes". Only
 // a downloaded item has a file.
 func (db *DB) UpdateMediaStatus(table string, id int64, status, quality, filePath string) error {
+	if contains(activeStatuses, status) || status == "failed" || status == "shadow" && tableFor(table) != "movies" {
+		return fmt.Errorf("cannot mark %s %d as %s", table, id, status)
+	}
 	c := change{to: status, reason: "library", set: clearDownload + `, quality = ?`, args: []any{nullString(quality)}}
 	if status == "downloaded" {
 		c.set += keepSource + `, file_path = ?`

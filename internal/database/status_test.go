@@ -2,6 +2,7 @@ package database
 
 import (
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +58,9 @@ func TestDerivedStatusMatchesEveryChange(t *testing.T) {
 		ops := []func(){
 			func() { _, _ = db.EnqueueDownload(Grab{Category: c, MediaID: id, Release: "R", Source: "usenet"}) },
 			step("queued"), step("downloading"), step("post_processing"),
+			step("downloaded"), step("wanted"), step("failed"), step("shadow"),
+			status("queued", ""), status("downloading", ""), status("post_processing", "/x"), status("failed", ""),
+			status("wanted", "/x"), status("shadow", "/x"),
 			func() { _ = db.DeferMedia(c, id, "queued", time.Minute, 1, 0, "x") },
 			func() { _ = db.CompleteDownload(c, id, "T", "R", "", "/f.mkv") },
 			func() { _ = db.FailDownload(c, id, Failure{Message: "x", Class: failure.Content}) },
@@ -76,7 +80,7 @@ func TestDerivedStatusMatchesEveryChange(t *testing.T) {
 		}
 		rnd := rand.New(rand.NewSource(1))
 		seen := map[string]bool{}
-		for n := range 10000 {
+		for n := range 20000 {
 			op := rnd.Intn(len(ops))
 			ops[op]()
 			derived, stored := both(t, db, it.table, id)
@@ -120,6 +124,7 @@ func TestAdoptsStoredStatus(t *testing.T) {
 		{"wanted", "own = 0", "wanted"},
 		{"wanted", "stage = 'downloading'", "wanted"},
 		{"downloaded", "stage = 'downloading', file_path = '/f.mkv'", "downloaded"},
+		{"downloaded", "failed_until = datetime('now', '-1 hour'), file_path = '/f.mkv', download_source = 'plex'", "downloaded"},
 		{"wanted", "file_path = '/f.mkv'", "wanted"},
 	}
 	for i, r := range rows {
@@ -142,6 +147,9 @@ func TestAdoptsStoredStatus(t *testing.T) {
 			m, err := db.FindMovieByTmdbID(i + 1)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if strings.Contains(r.set, "download_source") && !item(t, db, m.ID).Source.Valid {
+				t.Errorf("%s with %q lost its source", r.status, r.set)
 			}
 			if m.Status != r.want {
 				t.Errorf("%s with %q became %s, want %s", r.status, r.set, m.Status, r.want)

@@ -31,8 +31,9 @@ var failedFor = map[string]time.Duration{
 }
 
 const (
-	// lapsed: it failed, and that no longer counts.
-	lapsed = `(failed_until IS NOT NULL AND failed_until <= datetime('now'))`
+	// lapsed: it failed, that no longer counts, and nothing has happened since.
+	// Never NULL, so that NOT works on it.
+	lapsed = `(failed_until IS NOT NULL AND failed_until <= datetime('now') AND stage IS NULL AND file_path IS NULL)`
 )
 
 // statusExpr is the one definition of status, over the columns of table.
