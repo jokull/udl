@@ -290,6 +290,7 @@ func rebuild(ctx context.Context, client *plex.Client, def *shadow.Def, in *shad
 		return nil, err
 	}
 	previous, _ := shadow.LoadManifest(def.Name)
+	shadow.CheckSizes(ctx, previous, m)
 	out.Changes = shadow.Merge(previous, m)
 	out.Refused = shadow.Shrank(out.Changes)
 	return m, nil

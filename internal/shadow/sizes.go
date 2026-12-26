@@ -47,6 +47,9 @@ func partKey(it *Item) string {
 	return it.Source + "\x00" + it.URL
 }
 
+// CheckSizes corrects next's file sizes; Rebuild does it by itself.
+func CheckSizes(ctx context.Context, prev, next *Manifest) { checkSizes(ctx, prev, next, probeSize) }
+
 // checkSizes replaces the sizes Plex reports with the real ones for items that
 // are new, recent, or disagree with prev. A file that cannot be asked about
 // keeps the size prev had for it, which may be an earlier correction.

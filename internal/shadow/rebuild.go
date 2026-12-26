@@ -56,7 +56,7 @@ func Rebuild(ctx context.Context, client *plex.Client, def *Def, force bool) (*M
 		next.ApplyExcludes(cur.Exclude)
 	}
 	prev, _ := LoadManifest(def.Name) // a missing or broken previous manifest carries nothing
-	checkSizes(ctx, prev, next, probeSize)
+	CheckSizes(ctx, prev, next)
 	rep := Merge(prev, next)
 	if !force && Shrank(rep) {
 		return next, rep, fmt.Errorf("%w: %d → %d items (keeping the previous manifest; rerun with --force if this is real)", ErrShrank, rep.Previous, rep.Items)
