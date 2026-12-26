@@ -119,13 +119,21 @@ cmd_activate() {
     cmd_status
 }
 
+# shadow_started prints when a shadow's server started, from its own report: a
+# handover keeps the process, so neither its pid nor its age shows one.
+shadow_started() {
+    local report="$SHADOW_DIR/$1.health"
+    grep -q "\"pid\": $2," "$report" 2>/dev/null || return 0
+    sed -n 's/.*"started_at": "\([^"]*\)".*/\1/p' "$report"
+}
+
 shadow_pid() { launchctl list | awk -v l="$1" '$3 == l && $1 ~ /^[0-9]+$/ { print $1 }'; }
 
 # hand_over_shadows restarts the shadow agents onto the installed binary, one at
 # a time. Only an agent whose own report says so can be restarted without
 # breaking streams; one from an older build is left for cmd_status to report.
 hand_over_shadows() {
-    local label name pid new report
+    local label name pid before now report
     while read -r label; do
         name=${label#com.jokull.udl-shadow-}
         pid=$(shadow_pid "$label")
@@ -133,15 +141,16 @@ hand_over_shadows() {
         [[ -n "$pid" ]] || continue
         grep -q "\"pid\": $pid," "$report" 2>/dev/null &&
             grep -q '"restart_safe": true' "$report" || continue
+        before=$(shadow_started "$name" "$pid")
         echo "handing over $label"
         kill -HUP "$pid"
-        new=""
-        for _ in $(seq 30); do
+        now=""
+        for _ in $(seq 60); do
             sleep 1
-            new=$(shadow_pid "$label")
-            [[ -n "$new" && "$new" != "$pid" ]] && break
+            now=$(shadow_started "$name" "$(shadow_pid "$label")")
+            [[ -n "$now" && "$now" != "$before" ]] && break
         done
-        if [[ -z "$new" || "$new" == "$pid" ]]; then
+        if [[ -z "$now" || "$now" == "$before" ]]; then
             echo "$label did not come back; leaving the other shadows alone" >&2
             return 1
         fi
@@ -185,7 +194,8 @@ cmd_status() {
 
 # Replacing an executable does not update processes already running it. A start
 # time before the installed binary's mtime is a conservative signal that an
-# agent still runs the old code.
+# agent still runs the old code. A shadow reports its own start time; for the
+# rest, and a shadow without a report, the process start time stands in.
 agent_versions() {
     local installed listing pid status label started epoch result=0
     installed=$(stat -f '%m' "$BIN") || return 1
@@ -197,8 +207,13 @@ agent_versions() {
             result=1
             continue
         fi
-        started=$(LC_ALL=C ps -p "$pid" -o lstart=) || started=""
-        epoch=$(LC_ALL=C date -j -f '%a %b %e %T %Y' "$started" '+%s' 2>/dev/null) || epoch=""
+        started=$(shadow_started "${label#com.jokull.udl-shadow-}" "$pid")
+        if [[ -n "$started" ]]; then
+            epoch=$(date -j -u -f '%Y-%m-%dT%H:%M:%S' "${started:0:19}" '+%s' 2>/dev/null) || epoch=""
+        else
+            started=$(LC_ALL=C ps -p "$pid" -o lstart=) || started=""
+            epoch=$(LC_ALL=C date -j -f '%a %b %e %T %Y' "$started" '+%s' 2>/dev/null) || epoch=""
+        fi
         if [[ ! "$epoch" =~ ^[0-9]+$ ]]; then
             echo "agent:   $label start time unavailable; deployment not verified"
             result=1

@@ -137,6 +137,11 @@ with a stable developer certificate would make the identity permanent.
   options and a 256 MiB read: killed and restarted at once, a 4 s stall; down for
   6 s, 10 s; down for 75 s, 76 s. No wrong or missing bytes. SIGHUP restarts an
   agent this way; SIGTERM unmounts, because at logout no server comes back.
+- **launchd is slow to start an updated binary.** It pins a job to the code hash it last
+  ran (`managed LWCR` in `launchctl print`), so macOS kills the first start of a new
+  build with "Launch Constraint Violation" and the retry waits out a 10 s throttle;
+  `launchctl kickstart` is refused the same way. On SIGHUP the agent execs the
+  installed binary itself, which the pin does not cover: 0.2 s, same pid.
 - **A listing does not prove a mount works.** The client answers it from its
   cache. `ProbeMount` looks up a name nobody has asked for.
 - **autofs triggers hang the same way.** Stat'ing a path that is an autofs

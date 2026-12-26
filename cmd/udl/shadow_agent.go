@@ -94,9 +94,10 @@ func newShadowAgent(def *shadow.Def, fs *shadowfs.UnionFS, cache *shadowfs.Block
 // runShadowAgent serves a shadow for launchd, for weeks at a time, and keeps it
 // mounted.
 //
-//	SIGHUP, crash  leaves the mount; launchd starts the next server, which
-//	               honours every handle this one gave out, so streams stall
-//	               for a moment and carry on
+//	SIGHUP         becomes the installed binary in place and leaves the mount;
+//	               the next server honours every handle this one gave out, so
+//	               streams stall for a moment and carry on
+//	crash          the same, but launchd starts the next server
 //	SIGTERM        unmounts, as at logout: a hard mount with no server coming
 //	               back hangs whatever reads it
 //
@@ -182,12 +183,25 @@ func runShadowAgent(cmd *cobra.Command, name string) (err error) {
 	case sig := <-stop:
 		if sig == syscall.SIGHUP {
 			fmt.Println("handing over to the next server; the mount stays")
+			fmt.Printf("  cannot start it in place: %v\n", becomeInstalled())
 			os.Exit(1) // launchd restarts an agent only after a failure
 		}
 		fmt.Printf("unmounting %s\n", real)
 		_ = exec.Command("sudo", "-n", "umount", real).Run()
 		return nil
 	}
+}
+
+// becomeInstalled replaces this process with the binary now at its path, and
+// returns only if it cannot. Exiting for launchd to restart is much slower after
+// an update: launchd pins a job to the binary it last ran, so macOS kills the
+// first start of a new one and the next waits out a 10 s throttle.
+func becomeInstalled() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(exe, os.Args, os.Environ())
 }
 
 // takeMount keeps the mount an earlier server left if it still works, and

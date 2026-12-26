@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -68,5 +72,52 @@ func TestAgentCorrectsAFileThatIsNotTheListedSize(t *testing.T) {
 	}
 	if s := fmt.Sprint(saved.Items[0].Size, saved.Items[1].Size); s != "4000 4000" {
 		t.Fatalf("saved sizes %s", s)
+	}
+}
+
+// An update replaces the file a running agent was started from. The handover
+// must run the new file, in the same process, so launchd sees no restart.
+func TestHandoverRunsTheInstalledBinaryInPlace(t *testing.T) {
+	self, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bin, next := filepath.Join(dir, "udl"), filepath.Join(dir, "udl.new")
+	if err := os.WriteFile(bin, self, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(next, []byte("#!/bin/sh\necho new $$ $1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "shadow-args")
+	cmd.Env = append(os.Environ(), "UDL_TEST_AS_HANDOVER=1")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(out)
+	if !lines.Scan() || lines.Text() != "up" {
+		t.Fatalf("first server did not start: %q", lines.Text())
+	}
+	if err := os.Rename(next, bin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	lines.Scan()
+	if want := fmt.Sprintf("new %d shadow-args", cmd.Process.Pid); lines.Text() != want {
+		t.Errorf("after the handover got %q, want %q", lines.Text(), want)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Error(err)
 	}
 }

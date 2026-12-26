@@ -206,8 +206,8 @@ Traps this codebase has already fallen into, worth remembering:
   directories whose name parses as one of the daemon's own layouts, and reports anything
   else instead of removing it.
 - **Restart a shadow with SIGHUP.** It leaves the mount up, and the next server honours the
-  same file handles, so a stream stalls for a few seconds and carries on. `deploy.sh activate`
-  does this. Everything else (`kickstart -k`, `bootout`, `udl shadow enable`/`disable`) sends
+  same file handles, so a stream stalls for a moment and carries on. The agent becomes the installed
+  binary in place, keeping its pid. `deploy.sh activate` does this. Everything else (`kickstart -k`, `bootout`, `udl shadow enable`/`disable`) sends
   SIGTERM, which unmounts and breaks streams: check `./scripts/deploy.sh status` for open files
   first. A handle names one version of one file; a change to `internal/shadowfs/handles.go`
   must pass `go test -tags integration ./internal/shadowfs -run TestKernel`, which kills a

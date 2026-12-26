@@ -30,6 +30,12 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	if os.Getenv("UDL_TEST_AS_HANDOVER") != "" {
+		fmt.Println("up")
+		_, _ = os.Stdin.Read(make([]byte, 1))
+		fmt.Println("handover failed:", becomeInstalled())
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 
